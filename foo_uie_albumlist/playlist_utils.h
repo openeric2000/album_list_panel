@@ -12,7 +12,7 @@ inline constexpr bool hide_instrumental_default = true;
 // 「inst」只放有括號或句點的寫法，免得把 Instinct 之類的歌名也藏掉
 inline constexpr char hide_instrumental_keywords_config_key[] = "nocturne.folderTree.hideInstrumental.keywords";
 inline constexpr char hide_instrumental_keywords_default[]
-    = "instrumental;inst.;(inst;[inst;inst);inst];off vocal;off-vocal;offvocal;karaoke;\xE3\x82\xAB\xE3\x83\xA9\xE3\x82"
+    = "instrumental;inst.;(inst;[inst;inst);inst];inst ver;-inst-;game inst;off vocal;off-vocal;offvocal;karaoke;\xE3\x82\xAB\xE3\x83\xA9\xE3\x82"
       "\xAA\xE3\x82\xB1;backing track;without vocal;\xE4\xBC\xB4\xE5\xA5\x8F"; // …;カラオケ;…;伴奏
 // 「自訂關鍵字」開關：關著（預設）一律用上面的預設值，開著才用設定頁輸入的關鍵字
 inline constexpr char hide_instrumental_custom_config_key[] = "nocturne.folderTree.hideInstrumental.customKeywords";
