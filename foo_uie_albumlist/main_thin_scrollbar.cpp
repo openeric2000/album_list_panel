@@ -341,6 +341,34 @@ bool AlbumListWindow::is_thin_axis_scrollable(ThinAxis axis) const
     return info.nPage != 0 && total > static_cast<int64_t>(info.nPage);
 }
 
+// 樹的垂直方向「可不可以捲動」有變才通知（2026-11-14）：自編版 Columns UI 的側欄頂排（☰／全部收合）收到後重畫，
+// 可以捲動時在底部畫 1 px 細線跟樹隔開。訊息名稱要跟 Columns UI 的 menu_button.h 一致；送給主視窗，由它轉給頂排。
+// 每次樹重畫都會進來，所以只比較、沒變就什麼都不做
+void AlbumListWindow::notify_vertical_scrollable()
+{
+    if (!m_wnd_tv)
+        return;
+
+    SCROLLINFO info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SIF_RANGE | SIF_PAGE;
+    auto scrollable = false;
+    if (GetScrollInfo(m_wnd_tv, SB_VERT, &info)) {
+        const auto total = static_cast<int64_t>(info.nMax) - info.nMin + 1;
+        scrollable = info.nPage != 0 && total > static_cast<int64_t>(info.nPage);
+    }
+
+    if (m_last_vertical_scrollable == scrollable)
+        return;
+    m_last_vertical_scrollable = scrollable;
+
+    static const UINT message = RegisterWindowMessage(L"Nocturne.AlbumListScrollableChanged");
+    if (message == 0)
+        return;
+    if (const auto root = GetAncestor(get_wnd(), GA_ROOT))
+        PostMessage(root, message, scrollable ? 1 : 0, 0);
+}
+
 std::optional<AlbumListWindow::ThinScrollbarGeometry> AlbumListWindow::get_thin_scrollbar_geometry(ThinAxis axis) const
 {
     if (!m_thin_active || !m_wnd_tv)

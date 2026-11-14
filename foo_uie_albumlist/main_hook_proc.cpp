@@ -21,15 +21,17 @@ LRESULT WINAPI AlbumListWindow::on_tree_hooked_message(HWND wnd, UINT msg, WPARA
 {
     switch (msg) {
     case WM_PAINT:
-    case WM_SIZE:
+    case WM_SIZE: {
         // Nocturne 細捲軸：樹自己畫完（捲動、展開收合、縮放之後一定會重繪）再校正寬度並更新浮層上的滑軌；滑軌不畫在樹上
+        // 同一個時機檢查垂直「可不可以捲動」有沒有變（側欄頂排的細線用，2026-11-14），細捲軸關著也要做
+        const auto result = CallWindowProc(m_treeproc, wnd, msg, wp, lp);
         if (m_thin_active) {
-            const auto result = CallWindowProc(m_treeproc, wnd, msg, wp, lp);
             sync_thin_scrollbar_layout();
             update_thin_overlay();
-            return result;
         }
-        break;
+        notify_vertical_scrollable();
+        return result;
+    }
     case WM_THEMECHANGED:
         m_tree_view_theme.reset(OpenThemeData(wnd, VSCLASS_TREEVIEW));
         break;

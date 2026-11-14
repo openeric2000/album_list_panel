@@ -266,6 +266,11 @@ private:
     void sync_thin_scrollbar_layout();
     bool is_thin_axis_scrollable(ThinAxis axis) const;
     std::optional<ThinScrollbarGeometry> get_thin_scrollbar_geometry(ThinAxis axis) const;
+
+    // Nocturne（2026-11-14）：樹的垂直方向「可不可以捲動」變了就通知主視窗（自編版 Columns UI 的側欄頂排據此畫底部細線）。
+    // 不管細捲軸開不開都算（關掉時是原生捲軸，一樣是內容超過一頁才出現）
+    std::optional<bool> m_last_vertical_scrollable;
+    void notify_vertical_scrollable();
     void update_thin_scrollbar_hover(ThinAxis axis, POINT pt);
     void drag_thin_scrollbar_to(ThinAxis axis, POINT pt);
     void end_thin_scrollbar_drag(ThinAxis axis, bool release_capture);
