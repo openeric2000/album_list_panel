@@ -86,6 +86,10 @@ public:
     void update_tree_theme() const;
     void update_tree_colours();
     void update_tooltip_theme() const;
+    // Nocturne：深色模式時自己畫「名稱被切掉時滑過去跳出的完整名稱」提示框，顏色跟它蓋住的那一列一樣
+    static LRESULT CALLBACK s_tooltip_subclass_proc(
+        HWND wnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref);
+    void paint_tooltip(HWND tooltip, HDC dc) const;
     void update_edit_theme() const;
     void update_edit_colours() const;
     void update_item_height();

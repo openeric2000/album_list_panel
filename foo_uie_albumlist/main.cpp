@@ -8,6 +8,9 @@
 #include "node_utils.h"
 #include "version.h"
 
+// Nocturne：提示框接手繪製用的 SetWindowSubclass
+#pragma comment(lib, "comctl32.lib")
+
 namespace {
 
 // Nocturne：搜尋框的提示字。中文版「搜尋資料夾…」，英文版（編譯時加 NOCTURNE_LANG_EN）「Search folders…」
@@ -366,6 +369,107 @@ void AlbumListWindow::update_tooltip_theme() const
 
     const auto is_dark = cui::colours::is_dark_mode_active();
     SetWindowTheme(tooltip_wnd, is_dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+
+    // Nocturne：接手繪製（深色模式才自己畫，淺色照 Windows）；重複呼叫只會更新參照資料
+    SetWindowSubclass(tooltip_wnd, s_tooltip_subclass_proc, 0, reinterpret_cast<DWORD_PTR>(this));
+    InvalidateRect(tooltip_wnd, nullptr, TRUE);
+}
+
+// Nocturne（2026-11-14 使用者要求）：名稱被切掉時滑過去跳出的完整名稱提示框
+// Windows 深色主題畫的是固定的深灰底＋白字＋亮外框，蓋在紅字的選取列上會變回白字。
+// 改成底色、字色跟它蓋住的那一列一樣（選取列＝選取色，樹沒焦點時＝失焦選取色），外框淡灰 1 px。
+LRESULT CALLBACK AlbumListWindow::s_tooltip_subclass_proc(
+    HWND wnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
+{
+    const auto self = reinterpret_cast<const AlbumListWindow*>(ref);
+    switch (msg) {
+    case WM_ERASEBKGND:
+        if (cui::colours::is_dark_mode_active())
+            return 1;
+        break;
+    case WM_PAINT:
+        if (cui::colours::is_dark_mode_active()) {
+            PAINTSTRUCT ps{};
+            const auto dc = BeginPaint(wnd, &ps);
+            self->paint_tooltip(wnd, dc);
+            EndPaint(wnd, &ps);
+            return 0;
+        }
+        break;
+    case WM_PRINTCLIENT:
+        // 淡入動畫會先叫視窗畫進記憶體再淡入，要畫成一樣的樣子
+        if (cui::colours::is_dark_mode_active()) {
+            self->paint_tooltip(wnd, reinterpret_cast<HDC>(wp));
+            return 0;
+        }
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(wnd, s_tooltip_subclass_proc, id);
+        break;
+    }
+    return DefSubclassProc(wnd, msg, wp, lp);
+}
+
+void AlbumListWindow::paint_tooltip(HWND tooltip, HDC dc) const
+{
+    RECT client{};
+    GetClientRect(tooltip, &client);
+
+    // 提示框對應的是滑鼠底下那一項
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    TVHITTESTINFO hit{};
+    hit.pt = cursor;
+    ScreenToClient(m_wnd_tv, &hit.pt);
+    const auto item = TreeView_HitTest(m_wnd_tv, &hit);
+
+    wchar_t text[1024]{};
+    bool selected = false;
+    if (item) {
+        TVITEMW tvi{};
+        tvi.mask = TVIF_TEXT | TVIF_STATE;
+        tvi.hItem = item;
+        tvi.stateMask = TVIS_SELECTED | TVIS_DROPHILITED;
+        tvi.pszText = text;
+        tvi.cchTextMax = static_cast<int>(std::size(text));
+        TreeView_GetItem(m_wnd_tv, &tvi);
+        selected = (tvi.state & (TVIS_SELECTED | TVIS_DROPHILITED)) != 0;
+    } else {
+        GetWindowTextW(tooltip, text, static_cast<int>(std::size(text)));
+    }
+
+    const auto focused = GetFocus() == m_wnd_tv;
+    COLORREF back = m_item_colours->get_colour(cui::colours::colour_background);
+    COLORREF fore = m_item_colours->get_colour(cui::colours::colour_text);
+    if (selected) {
+        back = m_item_colours->get_colour(
+            focused ? cui::colours::colour_selection_background : cui::colours::colour_inactive_selection_background);
+        fore = m_item_colours->get_colour(
+            focused ? cui::colours::colour_selection_text : cui::colours::colour_inactive_selection_text);
+    }
+
+    const auto back_brush = CreateSolidBrush(back);
+    FillRect(dc, &client, back_brush);
+    DeleteObject(back_brush);
+    const auto frame_brush = CreateSolidBrush(RGB(72, 72, 72));
+    FrameRect(dc, &client, frame_brush);
+    DeleteObject(frame_brush);
+
+    // 文字位置：用提示框自己的換算（視窗大小 → 文字區），跟原本 Windows 畫的位置對齊
+    RECT text_rect{};
+    GetWindowRect(tooltip, &text_rect);
+    SendMessage(tooltip, TTM_ADJUSTRECT, FALSE, reinterpret_cast<LPARAM>(&text_rect));
+    MapWindowPoints(HWND_DESKTOP, tooltip, reinterpret_cast<LPPOINT>(&text_rect), 2);
+
+    auto font = reinterpret_cast<HFONT>(SendMessage(tooltip, WM_GETFONT, 0, 0));
+    if (!font)
+        font = reinterpret_cast<HFONT>(SendMessage(m_wnd_tv, WM_GETFONT, 0, 0));
+    const auto old_font = font ? SelectObject(dc, font) : nullptr;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, fore);
+    DrawTextW(dc, text, -1, &text_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    if (old_font)
+        SelectObject(dc, old_font);
 }
 
 void AlbumListWindow::update_edit_theme() const
