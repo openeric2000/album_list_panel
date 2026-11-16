@@ -24,5 +24,7 @@ void send_nodes_to_playlist(const std::vector<node_ptr>& nodes, bool replace_con
 // activate＝送完切到那個播放清單（設定改了重新整理時傳 false，不要把使用者正在看的分頁換掉）
 void send_nodes_to_autosend_playlist(
     const std::vector<node_ptr>& nodes, const char* view, bool b_play, bool activate = true);
+// 正在看的播放清單是不是自動送出的那一份（還沒建立過也算不是）
+bool is_autosend_playlist_active(const char* view);
 
 } // namespace alp

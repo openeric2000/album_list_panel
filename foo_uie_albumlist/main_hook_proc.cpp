@@ -408,6 +408,28 @@ std::optional<LRESULT> AlbumListWindow::on_tree_lbuttondown(HWND wnd, UINT msg, 
         return 0;
     }
 
+    // Nocturne（2026-11-16）：按下就換資料夾。交給系統的話，樹會在按住期間跑自己的拖曳偵測迴圈，放開才選取、才送歌，
+    // 每次換資料夾都多等一段「按住的時間」（219 量過：按住 30／150／300 ms，清單 60／190／335 ms 才出現）。
+    // 條件：
+    // - 點在沒選取的列。點在多選裡的其中一列照舊交給系統（放開才收成單選，按住拖曳才能把整組拖走）
+    // - 正在看的就是自動送出的那份清單（一路點資料夾瀏覽的情況）。正在看別份清單時照舊放開才送：
+    //   按下就送會馬上切到自動送出的清單，想把資料夾拖進正在看的那份清單時畫面會先跳走
+    // 拖曳不靠系統的迴圈（WM_MOUSEMOVE 自己判斷），這裡抓住滑鼠讓游標離開樹之後也收得到移動與放開。
+    if (cfg_autosend && !m_selection.contains(click_node) && alp::is_autosend_playlist_active(m_view)) {
+        if (!TreeView_SelectItem(wnd, click_item))
+            return {};
+
+        SetCapture(wnd);
+        // 送歌會佔住主執行緒一小段（大資料夾約 0.1～0.25 秒），先把新選取那一列畫出來
+        UpdateWindow(wnd);
+        autosend();
+
+        if (GetFocus() != wnd)
+            SetFocus(wnd);
+
+        return 0;
+    }
+
     return {};
 }
 

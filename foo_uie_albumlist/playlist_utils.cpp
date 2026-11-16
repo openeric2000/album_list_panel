@@ -185,4 +185,18 @@ void send_nodes_to_autosend_playlist(const std::vector<node_ptr>& nodes, const c
         play_control::get()->play_start();
     }
 }
+
+bool is_autosend_playlist_active(const char* view)
+{
+    const auto api = playlist_manager::get();
+    const auto active = api->get_active_playlist();
+
+    if (active == pfc_infinite)
+        return false;
+
+    pfc::string8 playlist_name;
+    TitleformatHookView tf_hook{view};
+    titleformat_compiler::get()->run(&tf_hook, playlist_name, cfg_autosend_playlist_name);
+    return api->find_playlist(playlist_name, pfc_infinite) == active;
+}
 } // namespace alp
