@@ -169,6 +169,11 @@ private:
 
     bool do_click_action(ClickAction click_action);
     void collapse_other_nodes(const node_ptr& node) const;
+    // Nocturne：展開節點時先暫停樹的重畫、展開完一次畫好（2026-11-18，說明見 main_window_proc.cpp 的 TVN_ITEMEXPANDING）
+    void pause_expand_redraw(HTREEITEM item);
+    // item：展開完成的節點（只認暫停時那一個）；nullptr＝不管是哪個都恢復（保險訊息用）
+    void resume_expand_redraw(HTREEITEM item);
+    static constexpr UINT msg_resume_expand_redraw = WM_APP + 0x31;
     void deselect_selected_nodes(const node_ptr& skip = {}) const;
     void delete_all_nodes();
     node_ptr get_node_for_tree_item(HTREEITEM item) const;
@@ -301,6 +306,8 @@ private:
     bool m_timer{false};
     bool m_process_char{true};
     bool m_processing_multiselect{};
+    bool m_expand_redraw_paused{};
+    HTREEITEM m_expand_redraw_item{};
     POINT m_clickpoint{};
     mutable std::optional<alp::SavedScrollPosition> m_saved_scroll_position{};
     pfc::string8 m_view{"by artist/album"};

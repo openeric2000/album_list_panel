@@ -1253,6 +1253,31 @@ void AlbumListWindow::collapse_other_nodes(const node_ptr& node) const
     }
 }
 
+// Nocturne：展開節點時先暫停重畫、展開完一次畫好（2026-11-18，原因見 main_window_proc.cpp 的 TVN_ITEMEXPANDING）
+void AlbumListWindow::pause_expand_redraw(HTREEITEM item)
+{
+    if (m_expand_redraw_paused || !m_wnd_tv)
+        return;
+    SendMessage(m_wnd_tv, WM_SETREDRAW, FALSE, 0);
+    m_expand_redraw_paused = true;
+    m_expand_redraw_item = item;
+    // 展開被取消或失敗時收不到 TVN_ITEMEXPANDED：這則訊息排在這次點擊處理完之後，到時候還停著就恢復
+    PostMessage(get_wnd(), msg_resume_expand_redraw, 0, 0);
+}
+
+void AlbumListWindow::resume_expand_redraw(HTREEITEM item)
+{
+    if (!m_expand_redraw_paused || (item && item != m_expand_redraw_item))
+        return;
+    m_expand_redraw_paused = false;
+    m_expand_redraw_item = nullptr;
+    if (!m_wnd_tv)
+        return;
+    SendMessage(m_wnd_tv, WM_SETREDRAW, TRUE, 0);
+    // WM_SETREDRAW TRUE 不會自己重畫；一次畫成最終畫面（細捲軸在樹的 WM_PAINT 之後跟著更新）
+    RedrawWindow(m_wnd_tv, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
+}
+
 void AlbumListWindow::deselect_selected_nodes(const node_ptr& skip) const
 {
     const auto selection = m_selection;

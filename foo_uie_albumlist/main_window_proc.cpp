@@ -163,6 +163,10 @@ LRESULT AlbumListWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_CONTEXTMENU:
         return on_wm_contextmenu({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+    case msg_resume_expand_redraw:
+        // 保險：展開被取消或失敗時收不到 TVN_ITEMEXPANDED，重畫不能一直停著
+        resume_expand_redraw(nullptr);
+        return 0;
     case WM_NOTIFY: {
         auto hdr = reinterpret_cast<LPNMHDR>(lp);
 
@@ -427,6 +431,13 @@ std::optional<LRESULT> AlbumListWindow::on_tree_view_wm_notify(LPNMHDR hdr)
         auto param = reinterpret_cast<LPNMTREEVIEW>(hdr);
         node_ptr p_node = reinterpret_cast<Node*>(param->itemNew.lParam)->shared_from_this();
 
+        // Nocturne（2026-11-18）：原生樹展開時分兩步：先把展開點以下的內容整塊往下搬（直接搬螢幕上的像素），下一次重畫才把
+        // 空出來的地方畫上子項目。兩步之間剛好換一格畫面的話，看得到「下面搬走了、中間一片空白、邊緣有殘影」（219 錄影逐格看到
+        // 展開都有這一格，收合是一步到位沒有）。所以展開前暫停重畫，展開完（TVN_ITEMEXPANDED）一次重畫成最終畫面；
+        // 樹有雙緩衝，一次重畫不會閃。「展開時收合其他節點」也包在裡面，一起變成一格
+        if (param->action & TVE_EXPAND)
+            pause_expand_redraw(param->itemNew.hItem);
+
         if (!p_node->m_children_inserted) {
             TreeViewPopulator::s_setup_children(m_wnd_tv, p_node);
         }
@@ -441,6 +452,7 @@ std::optional<LRESULT> AlbumListWindow::on_tree_view_wm_notify(LPNMHDR hdr)
         auto param = reinterpret_cast<LPNMTREEVIEW>(hdr);
         node_ptr p_node = reinterpret_cast<Node*>(param->itemNew.lParam)->shared_from_this();
         p_node->set_expanded((param->action & TVE_EXPAND) != 0);
+        resume_expand_redraw(param->itemNew.hItem);
         break;
     }
     case TVN_SELCHANGING: {
