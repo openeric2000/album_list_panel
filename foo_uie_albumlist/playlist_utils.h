@@ -24,6 +24,10 @@ void send_nodes_to_playlist(const std::vector<node_ptr>& nodes, bool replace_con
 // activate＝送完切到那個播放清單（設定改了重新整理時傳 false，不要把使用者正在看的分頁換掉）
 void send_nodes_to_autosend_playlist(
     const std::vector<node_ptr>& nodes, const char* view, bool b_play, bool activate = true);
+// 自編版新增（2026-11-18）：再單擊已選取的資料夾時重新送一次。不清空重建（清空會讓播放清單捲回最上面、
+// 正在播的那首脫離清單），只把差異套上去：移除多的、補上少的、順序不同才重排；焦點放回原本那首。
+// 完全沒變時把最後一首拿掉再放回原位，讓標頭收到清單變動事件、重新整理
+void refresh_autosend_playlist(const std::vector<node_ptr>& nodes, const char* view);
 // 正在看的播放清單是不是自動送出的那一份（還沒建立過也算不是）
 bool is_autosend_playlist_active(const char* view);
 

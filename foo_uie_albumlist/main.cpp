@@ -1381,6 +1381,12 @@ void AlbumListWindow::autosend()
         alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, false);
 }
 
+void AlbumListWindow::refresh_autosend()
+{
+    if (cfg_autosend)
+        alp::refresh_autosend_playlist(get_cleaned_selection(), m_view);
+}
+
 void AlbumListWindow::update_shift_start_node()
 {
     if ((GetKeyState(VK_SHIFT) & 0x8000) == 0) {

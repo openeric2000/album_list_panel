@@ -181,6 +181,8 @@ private:
     // Note: Does not select `to` (this is handled specially by the calling code)
     void select_range(const node_ptr& from, const node_ptr& to, bool expand) const;
     void autosend();
+    // 再單擊已選取的資料夾：重新送一次（見 alp::refresh_autosend_playlist）
+    void refresh_autosend();
 
     void update_shift_start_node();
     void update_selection_holder();
@@ -309,6 +311,8 @@ private:
     bool m_expand_redraw_paused{};
     HTREEITEM m_expand_redraw_item{};
     POINT m_clickpoint{};
+    // 樹上一次左鍵按下（含雙擊）的訊息時間：再單擊已選取的資料夾時，跟上一下相隔不到系統雙擊間隔就不重送
+    std::optional<DWORD> m_last_lbutton_time;
     mutable std::optional<alp::SavedScrollPosition> m_saved_scroll_position{};
     pfc::string8 m_view{"by artist/album"};
     node_ptr m_root;

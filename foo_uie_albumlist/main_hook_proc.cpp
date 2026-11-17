@@ -308,6 +308,8 @@ LRESULT WINAPI AlbumListWindow::on_tree_hooked_message(HWND wnd, UINT msg, WPARA
         break;
     }
     case WM_LBUTTONDBLCLK: {
+        m_last_lbutton_time = static_cast<DWORD>(GetMessageTime());
+
         TVHITTESTINFO ti{};
         ti.pt.x = GET_X_LPARAM(lp);
         ti.pt.y = GET_Y_LPARAM(lp);
@@ -330,6 +332,9 @@ std::optional<LRESULT> AlbumListWindow::on_tree_lbuttondown(HWND wnd, UINT msg, 
 {
     m_clicked = true;
     m_clickpoint = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+
+    const auto click_time = static_cast<DWORD>(GetMessageTime());
+    const auto previous_click_time = std::exchange(m_last_lbutton_time, click_time);
 
     const auto is_shift_down = (wp & MK_SHIFT) != 0;
     const auto is_ctrl_down = (wp & MK_CONTROL) != 0;
@@ -390,6 +395,27 @@ std::optional<LRESULT> AlbumListWindow::on_tree_lbuttondown(HWND wnd, UINT msg, 
 
         autosend();
         update_selection_holder();
+        return 0;
+    }
+
+    // Nocturne（2026-11-18）：再單擊已選取的資料夾＝重新送一次。清單是點下去那一刻的快照，之後往資料夾加歌、
+    // 改標籤、補封面都不會跟著變；以前只能點別的資料夾再點回來。
+    // 條件跟下面「按下就換資料夾」一樣：只選了這一個、正在看的就是自動送出的那份清單。
+    // 跟雙擊分開：雙擊的第二下是 WM_LBUTTONDBLCLK、不會走到這裡，但連點三下的第三下又是按下，
+    // 所以跟上一下（含雙擊）相隔不到系統雙擊間隔的不送。照樣抓住滑鼠、不交給系統，按住拖曳照舊拖得走
+    if (cfg_autosend && click_item == TreeView_GetSelection(wnd) && m_selection == std::unordered_set{click_node}
+        && alp::is_autosend_playlist_active(m_view)) {
+        const auto is_double_click_followup
+            = previous_click_time && click_time - *previous_click_time < GetDoubleClickTime();
+
+        SetCapture(wnd);
+
+        if (!is_double_click_followup)
+            refresh_autosend();
+
+        if (GetFocus() != wnd)
+            SetFocus(wnd);
+
         return 0;
     }
 

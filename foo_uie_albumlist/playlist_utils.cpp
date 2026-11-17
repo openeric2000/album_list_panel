@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "playlist_utils.h"
 
+#include <deque>
+#include <unordered_map>
+
 namespace alp {
 
 namespace {
@@ -146,12 +149,15 @@ void send_nodes_to_playlist(const std::vector<node_ptr>& nodes, bool replace_con
     }
 }
 
-void send_nodes_to_autosend_playlist(const std::vector<node_ptr>& nodes, const char* view, bool b_play, bool activate)
+namespace {
+
+// 送進自動送出清單的歌（有開「隱藏伴奏版」就先濾掉）；選取的節點沒有歌時回傳 nullopt（照原本的行為什麼都不做）
+std::optional<metadb_handle_list> get_autosend_tracks(const std::vector<node_ptr>& nodes)
 {
     const auto node_tracks = get_node_tracks(nodes);
 
     if (node_tracks.tracks().size() == 0)
-        return;
+        return {};
 
     metadb_handle_list tracks = node_tracks.tracks();
     if (is_hide_instrumental_enabled()) {
@@ -165,13 +171,29 @@ void send_nodes_to_autosend_playlist(const std::vector<node_ptr>& nodes, const c
             tracks = std::move(kept);
         }
     }
+    return tracks;
+}
 
-    const auto api = playlist_manager::get();
+pfc::string8 get_autosend_playlist_name(const char* view)
+{
     pfc::string8 playlist_name;
-
     TitleformatHookView tf_hook{view};
     titleformat_compiler::get()->run(&tf_hook, playlist_name, cfg_autosend_playlist_name);
-    const auto index = api->find_or_create_playlist(playlist_name, pfc_infinite);
+    return playlist_name;
+}
+
+} // namespace
+
+void send_nodes_to_autosend_playlist(const std::vector<node_ptr>& nodes, const char* view, bool b_play, bool activate)
+{
+    const auto tracks_opt = get_autosend_tracks(nodes);
+
+    if (!tracks_opt)
+        return;
+
+    const auto& tracks = *tracks_opt;
+    const auto api = playlist_manager::get();
+    const auto index = api->find_or_create_playlist(get_autosend_playlist_name(view), pfc_infinite);
 
     api->playlist_undo_backup(index);
     api->playlist_clear(index);
@@ -186,6 +208,154 @@ void send_nodes_to_autosend_playlist(const std::vector<node_ptr>& nodes, const c
     }
 }
 
+void refresh_autosend_playlist(const std::vector<node_ptr>& nodes, const char* view)
+{
+    const auto tracks_opt = get_autosend_tracks(nodes);
+
+    if (!tracks_opt)
+        return;
+
+    const auto& tracks = *tracks_opt;
+    const auto new_count = tracks.get_count();
+    const auto api = playlist_manager::get();
+    const auto playlist = api->find_or_create_playlist(get_autosend_playlist_name(view), pfc_infinite);
+
+    if (playlist == pfc_infinite)
+        return;
+
+    metadb_handle_list old_items;
+    api->playlist_get_all_items(playlist, old_items);
+    const auto old_count = old_items.get_count();
+
+    // 原本焦點在哪首（重送完放回同一首）、原本是不是整份全選（剛送進來沒點過歌的樣子；補進來的歌跟著選取）
+    metadb_handle_ptr focus_track;
+    if (const auto focus = api->playlist_get_focus_item(playlist); focus < old_count)
+        focus_track = old_items[focus];
+
+    bool all_selected = old_count > 0;
+    if (all_selected) {
+        pfc::bit_array_bittable old_selection(old_count);
+        api->playlist_get_selection_mask(playlist, old_selection);
+        for (size_t i{}; i < old_count && all_selected; ++i)
+            all_selected = old_selection.get(i);
+    }
+    const bool select_added = all_selected && cfg_add_items_select != 0;
+
+    // 1. 移除：舊清單裡、新清單沒有的（同一首出現多次照次數配對）
+    std::unordered_map<const metadb_handle*, size_t> wanted;
+    for (size_t i{}; i < new_count; ++i)
+        ++wanted[tracks[i].get_ptr()];
+
+    std::unordered_map<const metadb_handle*, size_t> kept;
+    pfc::bit_array_bittable remove_mask(old_count);
+    bool changed{};
+    for (size_t i{}; i < old_count; ++i) {
+        const auto it = wanted.find(old_items[i].get_ptr());
+        if (it != wanted.end() && it->second > 0) {
+            --it->second;
+            ++kept[old_items[i].get_ptr()];
+        } else {
+            remove_mask.set(i, true);
+            changed = true;
+        }
+    }
+
+    if (changed || old_count != new_count)
+        api->playlist_undo_backup(playlist);
+
+    if (changed && !api->playlist_remove_items(playlist, remove_mask))
+        return;
+
+    // 2. 補上：新清單裡、舊清單沒有的，連續的一段一次插入，插在它在新清單裡的位置
+    //    （留下來的歌如果順序跟新清單一樣，這樣插完就是新清單；不一樣的話第 3 步再重排）
+    size_t current_count = old_count - remove_mask.calc_count(true, 0, old_count);
+    for (size_t k{}; k < new_count;) {
+        const auto it = kept.find(tracks[k].get_ptr());
+        if (it != kept.end() && it->second > 0) {
+            --it->second;
+            ++k;
+            continue;
+        }
+
+        metadb_handle_list run;
+        const auto run_start = k;
+        while (k < new_count) {
+            const auto run_it = kept.find(tracks[k].get_ptr());
+            if (run_it != kept.end() && run_it->second > 0)
+                break;
+            run.add_item(tracks[k]);
+            ++k;
+        }
+
+        const auto position = std::min(run_start, current_count);
+        if (api->playlist_insert_items(playlist, position, run, bit_array_val(select_added)) == pfc_infinite)
+            return;
+        current_count += run.get_count();
+        changed = true;
+    }
+
+    // 3. 重排：順序跟新清單不一樣（例如改了標籤、排序變了）
+    metadb_handle_list current;
+    api->playlist_get_all_items(playlist, current);
+
+    if (current.get_count() != new_count)
+        return;
+
+    bool same_order = true;
+    for (size_t i{}; i < new_count && same_order; ++i)
+        same_order = current[i] == tracks[i];
+
+    if (!same_order) {
+        std::unordered_map<const metadb_handle*, std::deque<size_t>> positions;
+        for (size_t i{}; i < new_count; ++i)
+            positions[current[i].get_ptr()].push_back(i);
+
+        // order[新位置]＝目前的位置
+        std::vector<size_t> order(new_count);
+        for (size_t k{}; k < new_count; ++k) {
+            auto& queue = positions[tracks[k].get_ptr()];
+            if (queue.empty())
+                return;
+            order[k] = queue.front();
+            queue.pop_front();
+        }
+
+        if (!changed)
+            api->playlist_undo_backup(playlist);
+        api->playlist_reorder_items(playlist, order.data(), new_count);
+        changed = true;
+    }
+
+    // 4. 完全沒變：標頭等的是清單變動事件，沒事件就不會重新整理（改過標籤、補過封面時標題與資訊列不會更新）。
+    //    把最後一首拿掉再原地放回去，送出跟一般送歌一樣的「移除＋加入」事件（219 實測：原地換成同一首歌核心不發事件）。
+    //    避開正在播的那一項（拿掉的話核心就不再認得正在播的是清單裡第幾項）；選取狀態照原本的放回去
+    if (!changed) {
+        size_t playing_playlist{};
+        size_t playing_item{};
+        const auto playing_here = api->get_playing_item_location(&playing_playlist, &playing_item)
+            && playing_playlist == playlist;
+        size_t nudge_index = new_count - 1;
+        if (playing_here && playing_item == nudge_index)
+            nudge_index = new_count > 1 ? nudge_index - 1 : pfc_infinite;
+
+        if (nudge_index != pfc_infinite) {
+            const auto was_selected = api->playlist_is_item_selected(playlist, nudge_index);
+            if (api->playlist_remove_items(playlist, bit_array_one(nudge_index))) {
+                metadb_handle_list nudge;
+                nudge.add_item(tracks[nudge_index]);
+                api->playlist_insert_items(playlist, nudge_index, nudge, bit_array_val(was_selected));
+            }
+        }
+    }
+
+    // 5. 焦點放回原本那首（那首被移掉了就留著核心給的位置）
+    if (focus_track.is_valid()) {
+        const auto focus_index = tracks.find_item(focus_track);
+        if (focus_index != pfc_infinite && api->playlist_get_focus_item(playlist) != focus_index)
+            api->playlist_set_focus_item(playlist, focus_index);
+    }
+}
+
 bool is_autosend_playlist_active(const char* view)
 {
     const auto api = playlist_manager::get();
@@ -194,9 +364,6 @@ bool is_autosend_playlist_active(const char* view)
     if (active == pfc_infinite)
         return false;
 
-    pfc::string8 playlist_name;
-    TitleformatHookView tf_hook{view};
-    titleformat_compiler::get()->run(&tf_hook, playlist_name, cfg_autosend_playlist_name);
-    return api->find_playlist(playlist_name, pfc_infinite) == active;
+    return api->find_playlist(get_autosend_playlist_name(view), pfc_infinite) == active;
 }
 } // namespace alp
