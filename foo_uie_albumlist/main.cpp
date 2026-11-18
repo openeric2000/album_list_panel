@@ -1259,6 +1259,10 @@ void AlbumListWindow::pause_expand_redraw(HTREEITEM item)
     if (m_expand_redraw_paused || !m_wnd_tv)
         return;
     SendMessage(m_wnd_tv, WM_SETREDRAW, FALSE, 0);
+    // 樹自己的暫停只停內容，原生捲軸照畫：內容變得超過一頁時，原生捲軸會在樹視窗加寬藏起來之前先畫在右邊緣一格
+    // （219 錄影：展開那一下右邊先出現捲軸、下一格才展開）。所以再用系統預設的暫停（暫時拿掉 WS_VISIBLE，不會觸發重畫），
+    // 整個樹視窗含捲軸在這段期間都不畫
+    DefWindowProc(m_wnd_tv, WM_SETREDRAW, FALSE, 0);
     m_expand_redraw_paused = true;
     m_expand_redraw_item = item;
     // 展開被取消或失敗時收不到 TVN_ITEMEXPANDED：這則訊息排在這次點擊處理完之後，到時候還停著就恢復
@@ -1269,12 +1273,20 @@ void AlbumListWindow::resume_expand_redraw(HTREEITEM item)
 {
     if (!m_expand_redraw_paused || (item && item != m_expand_redraw_item))
         return;
-    m_expand_redraw_paused = false;
     m_expand_redraw_item = nullptr;
-    if (!m_wnd_tv)
+    if (!m_wnd_tv) {
+        m_expand_redraw_paused = false;
         return;
+    }
+    // 暫停期間跳過的細捲軸版面校正（捲軸出現或消失時樹視窗要改大小）趁樹還不畫的時候先做，再一次畫成最終畫面。
+    // 校正時「暫停中」還開著：改大小觸發的 WM_SIZE 不更新浮層（不然浮層上的滑軌比內容早一格出現，219 錄影用鍵盤、雙擊開關時看得到）；
+    // 浮層上的滑軌與頂排細線在下面重畫時，樹的 WM_PAINT 之後跟著更新
+    if (m_thin_active)
+        sync_thin_scrollbar_layout();
+    m_expand_redraw_paused = false;
+    DefWindowProc(m_wnd_tv, WM_SETREDRAW, TRUE, 0);
     SendMessage(m_wnd_tv, WM_SETREDRAW, TRUE, 0);
-    // WM_SETREDRAW TRUE 不會自己重畫；一次畫成最終畫面（細捲軸在樹的 WM_PAINT 之後跟著更新）
+    // WM_SETREDRAW TRUE 不會自己重畫
     RedrawWindow(m_wnd_tv, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
 }
 

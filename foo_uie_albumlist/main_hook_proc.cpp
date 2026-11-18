@@ -25,6 +25,10 @@ LRESULT WINAPI AlbumListWindow::on_tree_hooked_message(HWND wnd, UINT msg, WPARA
         // Nocturne 細捲軸：樹自己畫完（捲動、展開收合、縮放之後一定會重繪）再校正寬度並更新浮層上的滑軌；滑軌不畫在樹上
         // 同一個時機檢查垂直「可不可以捲動」有沒有變（側欄頂排的細線用，2026-11-14），細捲軸關著也要做
         const auto result = CallWindowProc(m_treeproc, wnd, msg, wp, lp);
+        // 展開收合中暫停重畫時先不動（2026-11-18）：捲軸出現或消失時這裡會當場改樹視窗大小、更新浮層，
+        // 比樹的內容早一格顯示出來；恢復重畫時（resume_expand_redraw）再一起做
+        if (m_expand_redraw_paused)
+            return result;
         if (m_thin_active) {
             sync_thin_scrollbar_layout();
             update_thin_overlay();

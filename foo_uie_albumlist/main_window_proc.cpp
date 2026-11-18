@@ -435,8 +435,9 @@ std::optional<LRESULT> AlbumListWindow::on_tree_view_wm_notify(LPNMHDR hdr)
         // 空出來的地方畫上子項目。兩步之間剛好換一格畫面的話，看得到「下面搬走了、中間一片空白、邊緣有殘影」（219 錄影逐格看到
         // 展開都有這一格，收合是一步到位沒有）。所以展開前暫停重畫，展開完（TVN_ITEMEXPANDED）一次重畫成最終畫面；
         // 樹有雙緩衝，一次重畫不會閃。「展開時收合其他節點」也包在裡面，一起變成一格
-        if (param->action & TVE_EXPAND)
-            pause_expand_redraw(param->itemNew.hItem);
+        // 收合也要（2026-11-18 第二版）：快速開關時錄到收合也有一格破圖。內容超出一頁時，收合讓垂直捲軸消失，
+        // 細捲軸當場把樹視窗改大小、換裁切區域，下面那段沒畫好就先顯示出來（被拉成直條紋）。單次展開收合比較少碰到
+        pause_expand_redraw(param->itemNew.hItem);
 
         if (!p_node->m_children_inserted) {
             TreeViewPopulator::s_setup_children(m_wnd_tv, p_node);
