@@ -2,6 +2,7 @@
 #include "playlist_utils.h"
 
 #include <deque>
+#include <mutex>
 #include <unordered_map>
 
 namespace alp {
@@ -119,12 +120,64 @@ void send_tracks_to_playlist(const metadb_handle_list& tracks, bool replace_cont
     }
 }
 
+namespace {
+
+// Nocturne（2026-11-18）：最近一次送進「目前選取資料夾」的是哪個節點，給標頭判斷使用者點的是哪一層。
+// 點「2022 - 7」和點它底下唯一那部動畫，送出的歌一模一樣，標頭只看歌的路徑分不出來，所以由這裡告訴它。
+// 值是節點從最上層（不含根節點 All music）一路下來的名稱，用「\」接起來（資料夾結構檢視時就是媒體庫的相對路徑）；
+// 一次選了好幾個節點、或是附加到清單時是空字串。標題格式可能在別的執行緒算，所以用 mutex 保護
+std::mutex last_autosend_path_mutex;
+std::string last_autosend_path;
+
+void remember_autosend_nodes(const std::vector<node_ptr>& nodes)
+{
+    std::string path;
+    if (nodes.size() == 1) {
+        auto parents = nodes[0]->get_parents();     // 由近到遠，最後一個是根節點
+        if (!parents.empty())
+            parents.pop_back();
+        for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
+            path += (*it)->get_name();
+            path += '\\';
+        }
+        path += nodes[0]->get_name();
+    }
+    std::scoped_lock lock(last_autosend_path_mutex);
+    last_autosend_path = std::move(path);
+}
+
+// 標題格式欄位 %albumlist_sent_path%：一律存在（沒有節點時是空字串），
+// 標頭拿「?」（欄位不存在＝還沒換新版 Album list）跟空字串分辨，舊版就退回原本的判斷
+class AutosendPathFieldProvider : public metadb_display_field_provider {
+public:
+    t_uint32 get_field_count() override { return 1; }
+    void get_field_name(t_uint32 index, pfc::string_base& out) override { out = "albumlist_sent_path"; }
+    bool process_field(t_uint32 index, metadb_handle* handle, titleformat_text_out* out) override
+    {
+        std::string path;
+        {
+            std::scoped_lock lock(last_autosend_path_mutex);
+            path = last_autosend_path;
+        }
+        out->write(titleformat_inputtypes::meta, path.c_str());
+        return true;
+    }
+};
+
+service_factory_single_t<AutosendPathFieldProvider> autosend_path_field_provider;
+
+} // namespace
+
 void send_nodes_to_playlist(const std::vector<node_ptr>& nodes, bool replace_contents, bool create_new)
 {
     const auto tracks = get_node_tracks(nodes);
 
     if (tracks.tracks().size() == 0)
         return;
+
+    // Nocturne：Enter、雙擊這類「送到目前清單」也會換掉「目前選取資料夾」的內容，一樣記下節點（見 %albumlist_sent_path%）；
+    // 附加到清單時清單裡會混著別的節點的歌，記成空的
+    remember_autosend_nodes(replace_contents ? nodes : std::vector<node_ptr>{});
 
     if (create_new) {
         auto node_names = nodes | ranges::views::transform([](auto& node) { return node->get_display_name(); })
@@ -192,6 +245,7 @@ void send_nodes_to_autosend_playlist(const std::vector<node_ptr>& nodes, const c
         return;
 
     const auto& tracks = *tracks_opt;
+    remember_autosend_nodes(nodes);      // 先記下來再改清單：標頭收到清單變動事件時讀得到這次的節點
     const auto api = playlist_manager::get();
     const auto index = api->find_or_create_playlist(get_autosend_playlist_name(view), pfc_infinite);
 
@@ -216,6 +270,7 @@ void refresh_autosend_playlist(const std::vector<node_ptr>& nodes, const char* v
         return;
 
     const auto& tracks = *tracks_opt;
+    remember_autosend_nodes(nodes);
     const auto new_count = tracks.get_count();
     const auto api = playlist_manager::get();
     const auto playlist = api->find_or_create_playlist(get_autosend_playlist_name(view), pfc_infinite);
