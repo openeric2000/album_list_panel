@@ -272,11 +272,15 @@ size_t process_byformat_add_branches(metadb_handle* handle, std::string text, Li
     return branches.branch_count;
 }
 
+namespace alp {
+void build_tree_nodes(node_ptr& root, AlbumListWindow* window, metadb_handle_list_t<pfc::alloc_fast_aggressive>& tracks,
+    bool bydir, const char* hierarchy, bool preserve_existing);
+} // namespace alp
+
 void AlbumListWindow::build_nodes(metadb_handle_list_t<pfc::alloc_fast_aggressive>& tracks, bool preserve_existing)
 {
     m_filter_ptr.release();
 
-    static_api_ptr_t<library_manager> api;
     pfc::string8 pattern;
 
     if (m_wnd_edit)
@@ -299,34 +303,47 @@ void AlbumListWindow::build_nodes(metadb_handle_list_t<pfc::alloc_fast_aggressiv
         }
     }
 
-    if (is_bydir()) {
+    alp::build_tree_nodes(m_root, this, tracks, is_bydir(), get_hierarchy(), preserve_existing);
+}
+
+namespace alp {
+
+// Nocturne（2026-11-22）：建樹的計算部分從 build_nodes 抽出來，主執行緒與背景執行緒共用。
+// 這裡不碰視窗：要用到的設定（是否依資料夾、階層格式）由呼叫端先在主執行緒讀好傳進來。
+// window 只存進節點（節點之後在主執行緒顯示、排序時才用到）
+void build_tree_nodes(node_ptr& root, AlbumListWindow* window, metadb_handle_list_t<pfc::alloc_fast_aggressive>& tracks,
+    bool bydir, const char* hierarchy, bool preserve_existing)
+{
+    if (bydir) {
         const size_t count = tracks.get_count();
 
         if (count > 0) {
+            const auto api = library_manager::get();
             pfc::list_t<process_bydir_entry> entries;
             entries.set_size(count);
             pfc::array_t<pfc::string8> strings;
             strings.set_size(count);
 
-            for (size_t n{0}; n < count; n++) {
+            // fb2k v2 起 get_relative_path 可以在任何執行緒呼叫（SDK library_manager.h），每首互不相干，分給多個核心做
+            concurrency::parallel_for(size_t{0}, count, [&](size_t n) {
                 api->get_relative_path(tracks[n], strings[n]);
                 entries[n].m_path = {strings[n], strings[n].length()};
                 entries[n].m_track = tracks[n].get_ptr();
-            }
+            });
 
             mmh::single_reordering_sort(entries, process_bydir_entry::s_compare, false);
 
-            if (!preserve_existing || !m_root)
-                m_root = std::make_shared<Node>(std::string{all_music_node_label}, this, 0);
+            if (!preserve_existing || !root)
+                root = std::make_shared<Node>(std::string{all_music_node_label}, window, 0);
 
-            process_level_recur_t<process_bydir_entry>({entries.get_ptr(), count}, m_root, !preserve_existing);
+            process_level_recur_t<process_bydir_entry>({entries.get_ptr(), count}, root, !preserve_existing);
         }
     } else {
         const size_t count{tracks.get_count()};
 
         if (count > 0) {
             service_ptr_t<titleformat_object> script;
-            static_api_ptr_t<titleformat_compiler>()->compile_safe(script, get_hierarchy());
+            titleformat_compiler::get()->compile_safe(script, hierarchy);
             concurrency::concurrent_vector<process_byformat_entry> entries;
 
             const auto metadb_v2_api = metadb_v2::tryGet();
@@ -376,15 +393,17 @@ void AlbumListWindow::build_nodes(metadb_handle_list_t<pfc::alloc_fast_aggressiv
             mmh::sort_get_permutation(entries_sorted, perm, process_byformat_entry::s_compare, false, false, true);
             mmh::destructive_reorder(entries_sorted, perm);
 
-            if (!preserve_existing || !m_root)
-                m_root = std::make_shared<Node>(std::string{all_music_node_label}, this, 0);
-            process_level_recur_t<process_byformat_entry>({entries_sorted.get_ptr(), size}, m_root, !preserve_existing);
+            if (!preserve_existing || !root)
+                root = std::make_shared<Node>(std::string{all_music_node_label}, window, 0);
+            process_level_recur_t<process_byformat_entry>({entries_sorted.get_ptr(), size}, root, !preserve_existing);
         }
     }
-    if (!preserve_existing && m_root) {
-        m_root->sort_children();
+    if (!preserve_existing && root) {
+        root->sort_children();
     }
 }
+
+} // namespace alp
 
 void g_node_remove_tracks_recur(const node_ptr& ptr, const metadb_handle_list_t<pfc::alloc_fast_aggressive>& p_tracks)
 {
@@ -463,15 +482,181 @@ void AlbumListWindow::on_items_modified_v2(metadb_handle_list_cref items, metadb
 
 void AlbumListWindow::on_library_initialized()
 {
+    // Nocturne（2026-11-22）：開機第一次建樹改在背景算。主環境量過，原本在主執行緒同步建約 0.7 秒，
+    // 這段期間標頭網頁向 fb2k 查資料都在排隊，主視窗淡入跟著延後
     if (cfg_populate_on_init)
+        refresh_tree_in_background();
+}
+
+void AlbumListWindow::refresh_tree_in_background()
+{
+    if (!m_wnd_tv)
+        return;
+
+    if (m_library_v4.is_valid() && !m_library_v4->is_initialized())
+        return;
+
+    pfc::string8 pattern;
+    if (m_wnd_edit)
+        uGetWindowText(m_wnd_edit, pattern);
+
+    // 搜尋框有字（搜尋過濾能不能在背景跑沒有文件可查）或樹已經建過：照原本在主執行緒同步建
+    if (!pattern.is_empty() || m_populated) {
         refresh_tree();
+        return;
+    }
+
+    pfc::hires_timer timer;
+    timer.start();
+
+    // get_all_items 只能在主執行緒呼叫；搜尋框是空的，所以不用過濾，build_nodes 開頭這行照做
+    auto tracks = std::make_shared<metadb_handle_list_t<pfc::alloc_fast_aggressive>>();
+    tracks->prealloc(1024);
+    library_manager::get()->get_all_items(*tracks);
+    m_filter_ptr.release();
+
+    const auto generation = ++m_tree_build_generation;
+    m_background_build_active = true;
+    m_background_pending_add.remove_all();
+    m_background_pending_remove.remove_all();
+    const auto main_thread_seconds = timer.query();
+
+    // splitTask 會向 fb2k 登記這個工作：fb2k 關閉時會等它做完才結束，不會在建到一半時把媒體庫拆掉
+    fb2k::splitTask([self = service_ptr_t<AlbumListWindow>{this}, tracks, bydir = is_bydir(),
+                        hierarchy = pfc::string8{get_hierarchy()}, generation, main_thread_seconds] {
+        pfc::hires_timer build_timer;
+        build_timer.start();
+
+        node_ptr root;
+        std::optional<std::string> error;
+        try {
+            alp::build_tree_nodes(root, self.get_ptr(), *tracks, bydir, hierarchy, false);
+        } catch (std::exception const& e) {
+            error = e.what();
+            root.reset();
+        }
+
+        const auto build_seconds = main_thread_seconds + build_timer.query();
+        fb2k::inMainThread([self, root = std::move(root), error = std::move(error), generation, build_seconds] {
+            self->on_background_tree_built(root, error, generation, build_seconds);
+        });
+    });
+}
+
+void AlbumListWindow::on_background_tree_built(
+    node_ptr root, std::optional<std::string> error, uint64_t generation, double build_seconds)
+{
+    m_background_build_active = false;
+    auto pending_add = std::move(m_background_pending_add);
+    auto pending_remove = std::move(m_background_pending_remove);
+    m_background_pending_add.remove_all();
+    m_background_pending_remove.remove_all();
+
+    // 背景在算的時候已經同步重建過（換檢視、搜尋框打字…），或視窗已經銷毀：這份結果作廢
+    if (generation != m_tree_build_generation || !m_wnd_tv) {
+        announce_tree_ready();
+        return;
+    }
+
+    if (error) {
+        pfc::string_formatter formatter;
+        popup_message::g_show(formatter << "Album list panel: An error occurred while generating the tree ("
+                                        << error->c_str() << ").",
+            "Error", popup_message::icon_error);
+        delete_all_nodes();
+        announce_tree_ready();
+        return;
+    }
+
+    pfc::hires_timer timer;
+    timer.start();
+
+    {
+        SetWindowRedraw(m_wnd_tv, FALSE);
+        auto redraw_on_reset = gsl::finally([wnd_tv = m_wnd_tv] { SetWindowRedraw(wnd_tv, TRUE); });
+
+        if (m_populated)
+            delete_all_nodes();
+
+        m_root = std::move(root);
+        setup_tree_items();
+    }
+
+    restore_scroll_position();
+
+    console::print("Album list panel: initialised in ", pfc::format_float(build_seconds + timer.query(), 0, 3),
+        " s (built in background in ", pfc::format_float(build_seconds, 0, 3), " s, added to tree in ",
+        pfc::format_float(timer.query(), 0, 3), " s)");
+    announce_tree_ready();
+
+    // 背景在算的期間媒體庫有增刪改（那時 update_tree 會直接跳過），補做那些曲目。
+    // 排到下一輪再做：Columns UI 收到上面「建好了」之後淡入主視窗的那一步也排在主執行緒佇列裡，讓它先走
+    if (pending_add.get_count() || pending_remove.get_count()) {
+        fb2k::inMainThread([self = service_ptr_t<AlbumListWindow>{this}, generation,
+                               pending_add = std::move(pending_add), pending_remove = std::move(pending_remove)]() mutable {
+            if (generation != self->m_tree_build_generation || !self->m_wnd_tv || !self->m_populated)
+                return;
+
+            pfc::hires_timer timer;
+            timer.start();
+
+            // 同一首可能被通知好幾次（改標籤＝先拔再加）：要加的去掉重複，只加現在還在媒體庫裡的
+            // （途中先加又被刪掉的不要加回去）；要拔的重複沒關係，update_tree 會排序後二分搜尋
+            pending_add.sort_by_pointer_remove_duplicates();
+            const auto library = library_manager::get();
+            bit_array_bittable not_in_library(pending_add.get_count());
+            for (size_t index{0}; index < pending_add.get_count(); ++index)
+                not_in_library.set(index, !library->is_item_in_library(pending_add[index]));
+            pending_add.remove_mask(not_in_library);
+
+            const auto added = pending_add.get_count();
+            const auto removed = pending_remove.get_count();
+            self->update_tree(pending_add, pending_remove, true);
+            console::print("Album list panel: applied ", added, " added / ", removed,
+                " removed tracks queued during background build in ", pfc::format_float(timer.query(), 0, 3), " s");
+        });
+    }
+}
+
+void AlbumListWindow::setup_tree_items()
+{
+    if (!m_root || !m_root->get_tracks().get_count()) {
+        delete_all_nodes();
+    } else if (m_root) {
+        auto new_selection = TreeViewPopulator::s_setup_tree(m_wnd_tv, TVI_ROOT, m_root, m_node_state, 0, 0);
+        ranges::insert(m_selection, new_selection);
+        m_cleaned_selection.reset();
+    }
+
+    if (m_node_state && (!m_library_v4.is_valid() || m_library_v4->is_initialized()))
+        m_node_state.reset();
+
+    m_populated = true;
+
+    m_node_state.reset();
+}
+
+void AlbumListWindow::announce_tree_ready()
+{
+    // 只在開機時宣告過「待建」才回報，而且只回報一次（自編版 Columns UI 開機時等它才淡入主視窗）
+    if (!m_tree_pending_announced || m_tree_ready_announced)
+        return;
+
+    m_tree_ready_announced = true;
+    console::print(alp::tree_ready_marker);
 }
 
 void AlbumListWindow::update_tree(metadb_handle_list_t<pfc::alloc_fast_aggressive>& to_add,
     metadb_handle_list_t<pfc::alloc_fast_aggressive>& to_remove, bool preserve_existing)
 {
-    if (preserve_existing && !m_populated)
+    if (preserve_existing && !m_populated) {
+        // Nocturne：背景建樹還沒套用前收到的增刪改，記下來，套用完再補（見 on_background_tree_built）
+        if (m_background_build_active) {
+            m_background_pending_add.add_items(to_add);
+            m_background_pending_remove.add_items(to_remove);
+        }
         return;
+    }
 
     SetWindowRedraw(m_wnd_tv, FALSE);
     std::optional redraw_on_reset = gsl::finally([wnd_tv = m_wnd_tv] { SetWindowRedraw(wnd_tv, TRUE); });
@@ -493,27 +678,17 @@ void AlbumListWindow::update_tree(metadb_handle_list_t<pfc::alloc_fast_aggressiv
             formatter << "Album list panel: An error occurred while generating the tree (" << e << ").", "Error",
             popup_message::icon_error);
         delete_all_nodes();
+        announce_tree_ready();
         return;
     }
 
-    if (!m_root || !m_root->get_tracks().get_count()) {
-        delete_all_nodes();
-    } else if (m_root) {
-        auto new_selection = TreeViewPopulator::s_setup_tree(m_wnd_tv, TVI_ROOT, m_root, m_node_state, 0, 0);
-        ranges::insert(m_selection, new_selection);
-        m_cleaned_selection.reset();
-    }
-
-    if (m_node_state && (!m_library_v4.is_valid() || m_library_v4->is_initialized()))
-        m_node_state.reset();
-
-    m_populated = true;
-
-    m_node_state.reset();
+    setup_tree_items();
 
     redraw_on_reset.reset();
 
     restore_scroll_position();
+
+    announce_tree_ready();
 }
 
 void AlbumListWindow::refresh_tree(bool preserve_state)
@@ -528,6 +703,9 @@ void AlbumListWindow::refresh_tree(bool preserve_state)
 
     pfc::hires_timer timer;
     timer.start();
+
+    // Nocturne：同步重建了，之前丟到背景、還沒回來的建樹結果作廢
+    ++m_tree_build_generation;
 
     if (preserve_state && m_root)
         m_node_state = m_root->get_state(m_selection);

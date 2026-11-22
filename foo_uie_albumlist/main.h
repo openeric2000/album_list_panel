@@ -16,6 +16,11 @@ struct SavedScrollPosition {
     int vertical_max{};
 };
 
+// Nocturne（2026-11-22）：開機時寫到 Console 給自編版 Columns UI 看的暗號。面板建立時說「待建」，第一次把樹放好後說「建好了」；
+// Columns UI 有收到「待建」就等標頭網頁和資料夾樹都好了才淡入主視窗。字串不能含「[Nocturne] ready」（那是標頭網頁的暗號）
+constexpr auto tree_pending_marker = "[Nocturne] albumlist tree pending";
+constexpr auto tree_ready_marker = "[Nocturne] albumlist tree built";
+
 } // namespace alp
 
 extern const char* directory_structure_view_name;
@@ -80,6 +85,11 @@ public:
         metadb_handle_list_t<pfc::alloc_fast_aggressive>& to_remove, bool preserve_existing);
     void build_nodes(metadb_handle_list_t<pfc::alloc_fast_aggressive>& tracks, bool preserve_existing = false);
     void remove_nodes(metadb_handle_list_t<pfc::alloc_fast_aggressive>& p_tracks);
+    // Nocturne（2026-11-22）：開機第一次建樹改在背景算，主執行緒只放進樹狀清單（見 main_tree_builder.cpp）
+    void refresh_tree_in_background();
+    void on_background_tree_built(node_ptr root, std::optional<std::string> error, uint64_t generation, double build_seconds);
+    void setup_tree_items();
+    void announce_tree_ready();
 
     void update_all_labels() const;
     void mark_tracks_unsorted() const;
@@ -301,6 +311,16 @@ private:
     WNDPROC m_treeproc{nullptr};
     bool m_initialised{false};
     bool m_populated{false};
+    // Nocturne（2026-11-22）：背景建樹的狀態。世代號每次重建（含同步重建、視窗銷毀）都加一，背景算完時對不上就丟掉結果；
+    // 背景建樹期間樹還沒建好，媒體庫的增刪改通知會被 update_tree 跳過，先把那些曲目記下來，套用完再補做
+    // （219 實測開機時就會收到；整棵重建要 0.4 秒，只補那幾首幾乎不花時間）
+    uint64_t m_tree_build_generation{};
+    bool m_background_build_active{false};
+    metadb_handle_list_t<pfc::alloc_fast_aggressive> m_background_pending_add;
+    metadb_handle_list_t<pfc::alloc_fast_aggressive> m_background_pending_remove;
+    // 開機時跟自編版 Columns UI 說「資料夾樹待建／建好了」，它等兩邊（標頭網頁、資料夾樹）都好才淡入主視窗
+    bool m_tree_pending_announced{false};
+    bool m_tree_ready_announced{false};
     bool m_dragging{false};
     bool m_clicked{false};
     std::weak_ptr<Node> m_delayed_click_node;

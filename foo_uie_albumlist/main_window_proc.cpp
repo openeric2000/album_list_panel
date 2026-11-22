@@ -31,8 +31,15 @@ LRESULT AlbumListWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         create_tree();
         create_filter();
 
-        if (cfg_populate_on_init)
+        if (cfg_populate_on_init) {
+            // Nocturne（2026-11-22）：開機時媒體庫還沒載完，下面 refresh_tree 會直接返回，等 on_library_initialized 在背景建。
+            // 這種情況才跟 Columns UI 說「待建」，樹放好時再說「建好了」（announce_tree_ready）
+            if (m_library_v4.is_valid() && !m_library_v4->is_initialized() && !m_tree_ready_announced) {
+                m_tree_pending_announced = true;
+                console::print(alp::tree_pending_marker);
+            }
             refresh_tree();
+        }
 
         if (m_library_v4.is_valid())
             m_library_v4->register_callback_v2(this);
@@ -181,6 +188,10 @@ LRESULT AlbumListWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     }
     case WM_DESTROY:
+        // Nocturne：背景還在建的樹作廢；開機宣告過「待建」卻沒等到建好就被移除時，也要說一聲，Columns UI 才不會等到逾時
+        ++m_tree_build_generation;
+        announce_tree_ready();
+
         if (m_library_v4.is_valid())
             m_library_v4->unregister_callback_v2(this);
         else
