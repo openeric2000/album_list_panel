@@ -241,7 +241,8 @@ private:
         // 按住軌道空白處時連續翻頁（原生滑軌的行為）
         bool track_holding{};
         int drag_grab{};
-        // 滑鼠離開後淡出（2026-11-09）：從離開當下的不透明度在 thin_fade_ms 內降到平常的值；淡出中滑塊維持靠近時的粗細
+        // 滑鼠離開後淡出（2026-11-09；11/24 改 800 ms 等速）：從離開當下的不透明度在 thin_fade_ms 內降到平常的值；
+        // 淡出中滑塊的粗細見 thin_thumb_thickness
         bool fading{};
         BYTE fade_from{};
         ULONGLONG fade_start{};
@@ -273,6 +274,8 @@ private:
     void update_thin_overlay();
     void update_thin_overlay(ThinAxis axis);
     BYTE thin_rest_alpha(ThinAxis axis) const;
+    double thin_fade_progress(ThinAxis axis) const;
+    int thin_thumb_thickness(ThinAxis axis) const;
     void start_thin_fade(ThinAxis axis);
     void stop_thin_fade(ThinAxis axis);
     void destroy_thin_overlay();

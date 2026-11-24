@@ -38,9 +38,10 @@ constexpr UINT_PTR thin_repeat_timer_id = 1;
 constexpr UINT thin_repeat_first_delay_ms = 400;
 constexpr UINT thin_repeat_interval_ms = 50;
 
-// 滑鼠離開後淡出（2026-11-09 使用者：移開時直接消失太突然）：300 ms、頭尾放慢（smoothstep），約每 16 ms 重畫一次
+// 滑鼠離開後淡出（2026-11-09 使用者：移開時直接消失太突然）：約每 16 ms 重畫一次。
+// 2026-11-24 使用者要 VS Code 捲軸那種慢慢退掉的感覺：從 300 ms、頭尾放慢（smoothstep）改成跟 VS Code 一樣 800 ms、等速
 constexpr UINT_PTR thin_fade_timer_id = 2;
-constexpr ULONGLONG thin_fade_ms = 300;
+constexpr ULONGLONG thin_fade_ms = 800;
 constexpr UINT thin_fade_tick_ms = 16;
 
 // WM_HSCROLL(SB_THUMBTRACK) 的位置只有 16 位元
@@ -419,9 +420,7 @@ std::optional<AlbumListWindow::ThinScrollbarGeometry> AlbumListWindow::get_thin_
     const auto room = track_length - geometry.thumb_length;
     const auto offset = room > 0 ? static_cast<int>(static_cast<int64_t>(room) * position / geometry.position_range) : 0;
 
-    const auto& state = thin_axis(axis);
-    const auto thickness
-        = uih::scale_dpi_value(state.pointer_near || state.dragging || state.fading ? thin_thumb_near_width : thin_thumb_rest_width);
+    const auto thickness = thin_thumb_thickness(axis);
     const auto inset = uih::scale_dpi_value(thin_thumb_right_inset);
 
     if (vertical) {
@@ -496,9 +495,8 @@ void AlbumListWindow::update_thin_overlay(ThinAxis axis)
         stop_thin_fade(axis);
         alpha = axis_state.dragging || axis_state.thumb_hot ? thin_alpha_hot : thin_alpha_near;
     } else if (axis_state.fading) {
-        const auto t = static_cast<double>(GetTickCount64() - axis_state.fade_start) / static_cast<double>(thin_fade_ms);
-        const auto eased = t * t * (3.0 - 2.0 * t);
-        alpha = static_cast<BYTE>(std::lround(axis_state.fade_from + (alpha - axis_state.fade_from) * eased));
+        const auto t = thin_fade_progress(axis);
+        alpha = static_cast<BYTE>(std::lround(axis_state.fade_from + (alpha - axis_state.fade_from) * t));
     }
 
     ThinOverlayState state{geometry->strip, geometry->thumb, colour, alpha};
@@ -577,6 +575,37 @@ BYTE AlbumListWindow::thin_rest_alpha(ThinAxis axis) const
 {
     const auto hidden = axis == ThinAxis::vertical ? s_thin_autohide_vertical : s_thin_autohide_horizontal;
     return hidden ? thin_alpha_hidden : thin_alpha_rest;
+}
+
+// 淡出進度 0～1（等速）；沒在淡出時是 1
+double AlbumListWindow::thin_fade_progress(ThinAxis axis) const
+{
+    const auto& state = thin_axis(axis);
+
+    if (!state.fading)
+        return 1.0;
+
+    return std::clamp(static_cast<double>(GetTickCount64() - state.fade_start) / static_cast<double>(thin_fade_ms), 0.0, 1.0);
+}
+
+// 滑塊現在的粗細（實際像素）：靠近或拖曳中是粗的；淡出中，平常看得到的那條跟著不透明度一起慢慢變細
+// （淡出拉長到 800 ms 後，結尾才一口氣從 10 px 跳回 4 px 會很明顯）；平常隱藏的那條淡到看不見，維持粗的就好
+int AlbumListWindow::thin_thumb_thickness(ThinAxis axis) const
+{
+    const auto& state = thin_axis(axis);
+    const auto near_width = uih::scale_dpi_value(thin_thumb_near_width);
+    const auto rest_width = uih::scale_dpi_value(thin_thumb_rest_width);
+
+    if (state.pointer_near || state.dragging)
+        return near_width;
+
+    if (!state.fading)
+        return rest_width;
+
+    if (thin_rest_alpha(axis) == thin_alpha_hidden)
+        return near_width;
+
+    return static_cast<int>(std::lround(near_width + (rest_width - near_width) * thin_fade_progress(axis)));
 }
 
 // 從目前畫著的不透明度開始淡出到平常的值；本來就不比平常亮（或浮層沒顯示）就不用淡
