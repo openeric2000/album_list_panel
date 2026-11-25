@@ -211,6 +211,8 @@ private:
     struct ThinScrollbarGeometry {
         RECT strip{};        // 浮層範圍（樹工作區座標）
         RECT thumb{};
+        // 滑塊實際要畫的粗細（可以有小數）；thumb 的粗細是它四捨五入後的結果，只拿來判斷位置
+        float thumb_thickness{};
         int track_start{};   // 軌道沿捲動方向的起點與長度（垂直＝y、水平＝x）
         int track_length{};
         int thumb_length{};
@@ -222,13 +224,14 @@ private:
     struct ThinOverlayState {
         RECT strip{};
         RECT thumb{};
+        float thumb_thickness{};
         COLORREF colour{};
         BYTE alpha{};
 
         bool operator==(const ThinOverlayState& other) const
         {
-            return EqualRect(&strip, &other.strip) && EqualRect(&thumb, &other.thumb) && colour == other.colour
-                && alpha == other.alpha;
+            return EqualRect(&strip, &other.strip) && EqualRect(&thumb, &other.thumb)
+                && thumb_thickness == other.thumb_thickness && colour == other.colour && alpha == other.alpha;
         }
     };
 
@@ -275,7 +278,7 @@ private:
     void update_thin_overlay(ThinAxis axis);
     BYTE thin_rest_alpha(ThinAxis axis) const;
     double thin_fade_progress(ThinAxis axis) const;
-    int thin_thumb_thickness(ThinAxis axis) const;
+    float thin_thumb_thickness(ThinAxis axis) const;
     void start_thin_fade(ThinAxis axis);
     void stop_thin_fade(ThinAxis axis);
     void destroy_thin_overlay();

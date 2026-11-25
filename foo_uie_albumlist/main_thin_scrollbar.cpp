@@ -79,27 +79,36 @@ private:
 };
 
 // 在預乘 ARGB 的緩衝區裡畫一個兩端全圓的膠囊（邊緣用涵蓋率做抗鋸齒）；涵蓋率為 0 的像素保留原值（alpha＝1 的吃滑鼠像素）
-void draw_pill(uint32_t* pixels, int buffer_width, const RECT& rc, COLORREF colour, BYTE alpha)
+// 範圍可以有小數（2026-11-25）：淡出中滑塊一邊變細，外緣那一格照涵蓋率慢慢變淡，不會每 0.1 秒左右整格跳一次（使用者錄影比 VS Code 覺得不順）
+void draw_pill(uint32_t* pixels, int buffer_width, int buffer_height, float left, float top, float right, float bottom,
+    COLORREF colour, BYTE alpha)
 {
-    const auto width = rc.right - rc.left;
-    const auto height = rc.bottom - rc.top;
+    const auto width = right - left;
+    const auto height = bottom - top;
 
-    if (width <= 0 || height <= 0 || alpha == 0)
+    if (width <= 0.f || height <= 0.f || alpha == 0)
         return;
 
     const auto red = GetRValue(colour);
     const auto green = GetGValue(colour);
     const auto blue = GetBValue(colour);
 
-    const auto half_width = static_cast<float>(width) * .5f;
-    const auto half_height = static_cast<float>(height) * .5f;
+    const auto half_width = width * .5f;
+    const auto half_height = height * .5f;
+    const auto centre_x = left + half_width;
+    const auto centre_y = top + half_height;
     const auto radius = std::min(half_width, half_height);
 
-    for (int y = 0; y < height; ++y) {
-        const auto py = std::abs(static_cast<float>(y) + .5f - half_height) - (half_height - radius);
+    const auto x_begin = std::max(0, static_cast<int>(std::floor(left)));
+    const auto x_end = std::min(buffer_width, static_cast<int>(std::ceil(right)));
+    const auto y_begin = std::max(0, static_cast<int>(std::floor(top)));
+    const auto y_end = std::min(buffer_height, static_cast<int>(std::ceil(bottom)));
 
-        for (int x = 0; x < width; ++x) {
-            const auto px = std::abs(static_cast<float>(x) + .5f - half_width) - (half_width - radius);
+    for (int y = y_begin; y < y_end; ++y) {
+        const auto py = std::abs(static_cast<float>(y) + .5f - centre_y) - (half_height - radius);
+
+        for (int x = x_begin; x < x_end; ++x) {
+            const auto px = std::abs(static_cast<float>(x) + .5f - centre_x) - (half_width - radius);
             const auto distance
                 = std::hypot(std::max(px, 0.f), std::max(py, 0.f)) + std::min(std::max(px, py), 0.f) - radius;
             const auto coverage = std::clamp(.5f - distance, 0.f, 1.f);
@@ -108,7 +117,7 @@ void draw_pill(uint32_t* pixels, int buffer_width, const RECT& rc, COLORREF colo
             if (a == 0)
                 continue;
 
-            pixels[static_cast<size_t>(rc.top + y) * buffer_width + rc.left + x]
+            pixels[static_cast<size_t>(y) * buffer_width + x]
                 = (a << 24) | (((red * a + 127) / 255) << 16) | (((green * a + 127) / 255) << 8) | ((blue * a + 127) / 255);
         }
     }
@@ -420,7 +429,8 @@ std::optional<AlbumListWindow::ThinScrollbarGeometry> AlbumListWindow::get_thin_
     const auto room = track_length - geometry.thumb_length;
     const auto offset = room > 0 ? static_cast<int>(static_cast<int64_t>(room) * position / geometry.position_range) : 0;
 
-    const auto thickness = thin_thumb_thickness(axis);
+    geometry.thumb_thickness = thin_thumb_thickness(axis);
+    const auto thickness = static_cast<int>(std::lround(geometry.thumb_thickness));
     const auto inset = uih::scale_dpi_value(thin_thumb_right_inset);
 
     if (vertical) {
@@ -499,7 +509,7 @@ void AlbumListWindow::update_thin_overlay(ThinAxis axis)
         alpha = static_cast<BYTE>(std::lround(axis_state.fade_from + (alpha - axis_state.fade_from) * t));
     }
 
-    ThinOverlayState state{geometry->strip, geometry->thumb, colour, alpha};
+    ThinOverlayState state{geometry->strip, geometry->thumb, geometry->thumb_thickness, colour, alpha};
 
     if (axis_state.overlay && axis_state.overlay_shown && state == axis_state.overlay_state)
         return;
@@ -545,9 +555,18 @@ void AlbumListWindow::update_thin_overlay(ThinAxis axis)
     auto* pixels = static_cast<uint32_t*>(bits);
     std::fill_n(pixels, static_cast<size_t>(width) * height, 0x01000000u);
 
-    const RECT thumb_in_overlay{state.thumb.left - state.strip.left, state.thumb.top - state.strip.top,
-        state.thumb.right - state.strip.left, state.thumb.bottom - state.strip.top};
-    draw_pill(pixels, width, thumb_in_overlay, state.colour, state.alpha);
+    // 貼著軌道外緣的那一邊（垂直是右緣、水平是下緣）固定，另一邊照小數粗細收
+    auto thumb_left = static_cast<float>(state.thumb.left - state.strip.left);
+    auto thumb_top = static_cast<float>(state.thumb.top - state.strip.top);
+    const auto thumb_right = static_cast<float>(state.thumb.right - state.strip.left);
+    const auto thumb_bottom = static_cast<float>(state.thumb.bottom - state.strip.top);
+
+    if (axis == ThinAxis::vertical)
+        thumb_left = thumb_right - state.thumb_thickness;
+    else
+        thumb_top = thumb_bottom - state.thumb_thickness;
+
+    draw_pill(pixels, width, height, thumb_left, thumb_top, thumb_right, thumb_bottom, state.colour, state.alpha);
 
     const auto screen_dc = wil::GetDC(nullptr);
     wil::unique_hdc memory_dc{CreateCompatibleDC(screen_dc.get())};
@@ -589,12 +608,13 @@ double AlbumListWindow::thin_fade_progress(ThinAxis axis) const
 }
 
 // 滑塊現在的粗細（實際像素）：靠近或拖曳中是粗的；淡出中，平常看得到的那條跟著不透明度一起慢慢變細
-// （淡出拉長到 800 ms 後，結尾才一口氣從 10 px 跳回 4 px 會很明顯）；平常隱藏的那條淡到看不見，維持粗的就好
-int AlbumListWindow::thin_thumb_thickness(ThinAxis axis) const
+// （淡出拉長到 800 ms 後，結尾才一口氣從 10 px 跳回 4 px 會很明顯）；平常隱藏的那條淡到看不見，維持粗的就好。
+// 淡出中的粗細不取整數（2026-11-25）：取整數的話 125% 縮放下 13 px → 5 px 只有 8 階，每 0.1 秒左右縮一整格，看得出一階一階的
+float AlbumListWindow::thin_thumb_thickness(ThinAxis axis) const
 {
     const auto& state = thin_axis(axis);
-    const auto near_width = uih::scale_dpi_value(thin_thumb_near_width);
-    const auto rest_width = uih::scale_dpi_value(thin_thumb_rest_width);
+    const auto near_width = static_cast<float>(uih::scale_dpi_value(thin_thumb_near_width));
+    const auto rest_width = static_cast<float>(uih::scale_dpi_value(thin_thumb_rest_width));
 
     if (state.pointer_near || state.dragging)
         return near_width;
@@ -605,7 +625,7 @@ int AlbumListWindow::thin_thumb_thickness(ThinAxis axis) const
     if (thin_rest_alpha(axis) == thin_alpha_hidden)
         return near_width;
 
-    return static_cast<int>(std::lround(near_width + (rest_width - near_width) * thin_fade_progress(axis)));
+    return near_width + (rest_width - near_width) * static_cast<float>(thin_fade_progress(axis));
 }
 
 // 從目前畫著的不透明度開始淡出到平常的值；本來就不比平常亮（或浮層沒顯示）就不用淡
