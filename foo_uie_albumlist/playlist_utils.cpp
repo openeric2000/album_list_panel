@@ -221,7 +221,9 @@ std::optional<metadb_handle_list> get_autosend_tracks(const std::vector<node_ptr
                 if (!is_instrumental(tracks[i], keywords))
                     kept.add_item(tracks[i]);
             }
-            tracks = std::move(kept);
+            // 濾完一首都不剩（點的是伴奏版本身、或資料夾裡全是伴奏版）就照常顯示，不要送出空清單（2026-11-25）
+            if (kept.get_count() > 0)
+                tracks = std::move(kept);
         }
     }
     return tracks;
