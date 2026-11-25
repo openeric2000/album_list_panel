@@ -218,6 +218,9 @@ LRESULT WINAPI AlbumListWindow::on_tree_hooked_message(HWND wnd, UINT msg, WPARA
     case WM_MOUSEMOVE: {
         const POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
 
+        // Nocturne：滑鼠在樹上，垂直細捲軸維持粗的（2026-11-25，見 main_thin_scrollbar.cpp）
+        note_thin_pointer_in_panel();
+
         if (!(wp & MK_LBUTTON)) {
             m_dragging = false;
             m_clicked = false;

@@ -9,6 +9,7 @@
 #include <fmt/xchar.h>
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 #include <ranges>
 #include <string_view>

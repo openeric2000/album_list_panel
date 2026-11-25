@@ -89,6 +89,8 @@ LRESULT AlbumListWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_MOUSEMOVE: {
         const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        // Nocturne：滑鼠在搜尋框那一列，垂直細捲軸維持粗的（2026-11-25，見 main_thin_scrollbar.cpp）
+        note_thin_pointer_in_panel();
         set_filter_clear_hot(is_over_filter_clear_button(pt));
         if (m_filter_clear_hot && !m_filter_mouse_tracking) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, wnd, 0};

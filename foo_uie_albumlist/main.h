@@ -248,7 +248,15 @@ private:
         // 淡出中滑塊的粗細見 thin_thumb_thickness
         bool fading{};
         BYTE fade_from{};
+        float fade_from_thickness{};
         ULONGLONG fade_start{};
+        // 變粗變亮的淡入（2026-11-25，只有垂直那條用）：從進來當下的樣子在 thin_appear_ms 內變成「靠近」的樣子
+        bool appearing{};
+        BYTE appear_from{};
+        float appear_from_thickness{};
+        std::chrono::steady_clock::time_point appear_start{};
+        // 上一次更新時是不是「粗的」狀態，用來抓剛變粗的那一刻
+        bool was_engaged{};
         HWND overlay{};
         bool overlay_shown{};
         ThinOverlayState overlay_state{};
@@ -268,6 +276,8 @@ private:
     mutable int m_thin_bar_width{};
     mutable int m_thin_bar_height{};
     ThinAxisState m_thin_axes[2]{};
+    // 滑鼠在資料夾樹區塊裡（樹、搜尋框那一列、細捲軸，加上正上方 Columns UI 的頂排）：垂直那條維持粗的（2026-11-25）
+    bool m_thin_in_panel{};
 
     ThinAxisState& thin_axis(ThinAxis axis) { return m_thin_axes[static_cast<size_t>(axis)]; }
     const ThinAxisState& thin_axis(ThinAxis axis) const { return m_thin_axes[static_cast<size_t>(axis)]; }
@@ -279,6 +289,12 @@ private:
     BYTE thin_rest_alpha(ThinAxis axis) const;
     double thin_fade_progress(ThinAxis axis) const;
     float thin_thumb_thickness(ThinAxis axis) const;
+    bool is_thin_engaged(ThinAxis axis) const;
+    double thin_appear_progress(ThinAxis axis) const;
+    void begin_thin_appear(ThinAxis axis);
+    bool is_pointer_in_thin_panel() const;
+    void note_thin_pointer_in_panel();
+    void poll_thin_panel_pointer();
     void start_thin_fade(ThinAxis axis);
     void stop_thin_fade(ThinAxis axis);
     void destroy_thin_overlay();

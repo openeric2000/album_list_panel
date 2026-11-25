@@ -42,7 +42,21 @@ constexpr UINT thin_repeat_interval_ms = 50;
 // 2026-11-24 使用者要 VS Code 捲軸那種慢慢退掉的感覺：從 300 ms、頭尾放慢（smoothstep）改成跟 VS Code 一樣 800 ms、等速
 constexpr UINT_PTR thin_fade_timer_id = 2;
 constexpr ULONGLONG thin_fade_ms = 800;
+// 垂直那條改成滑鼠在區塊裡就粗的之後，使用者要「保留慢慢縮回去的感覺，但再快一點」（2026-11-25）：800 → 500 → 400 ms；水平那條維持 800
+constexpr ULONGLONG thin_fade_vertical_ms = 400;
 constexpr UINT thin_fade_tick_ms = 16;
+
+ULONGLONG thin_fade_duration(bool vertical)
+{
+    return vertical ? thin_fade_vertical_ms : thin_fade_ms;
+}
+
+// 2026-11-25 使用者要垂直那條跟 VS Code 一樣：滑鼠在整個資料夾樹區塊裡就是粗的，離開區塊才慢慢縮（播放清單、水平那條不變）。
+// 進來時 100 ms 從目前的樣子變粗變亮（VS Code 的淡入也是 100 ms；一進區塊就從細跳到粗會很明顯，淡入的計時器跟淡出共用）。
+// 子視窗之間移動會一直收到「離開」，所以不靠 TrackMouseEvent 判斷離開區塊，改成在區塊裡時每 100 ms 看一次游標位置
+constexpr ULONGLONG thin_appear_ms = 100;
+constexpr UINT_PTR thin_panel_poll_timer_id = 3;
+constexpr UINT thin_panel_poll_ms = 100;
 
 // WM_HSCROLL(SB_THUMBTRACK) 的位置只有 16 位元
 constexpr int thin_max_scroll_message_position = 0x7FFF;
@@ -214,10 +228,13 @@ void AlbumListWindow::apply_thin_scrollbar()
     end_thin_scrollbar_drag(ThinAxis::horizontal, true);
 
     m_thin_active = wanted;
+    m_thin_in_panel = false;
 
     for (auto& state : m_thin_axes) {
         state.pointer_near = false;
         state.thumb_hot = false;
+        state.appearing = false;
+        state.was_engaged = false;
     }
 
     stop_thin_fade(ThinAxis::vertical);
@@ -245,12 +262,15 @@ void AlbumListWindow::clear_thin_state()
 {
     m_thin_active = false;
     m_thin_clipped = false;
+    m_thin_in_panel = false;
 
     for (auto& state : m_thin_axes) {
         state.pointer_near = false;
         state.thumb_hot = false;
         state.dragging = false;
         state.fading = false;
+        state.appearing = false;
+        state.was_engaged = false;
     }
 
     destroy_thin_overlay();
@@ -448,6 +468,9 @@ std::optional<AlbumListWindow::ThinScrollbarGeometry> AlbumListWindow::get_thin_
 
 void AlbumListWindow::destroy_thin_overlay()
 {
+    // 輪詢區塊的計時器掛在垂直浮層上，浮層拿掉就跟著沒了
+    m_thin_in_panel = false;
+
     for (auto& state : m_thin_axes) {
         if (state.overlay) {
             DestroyWindow(state.overlay);
@@ -477,8 +500,19 @@ void AlbumListWindow::update_thin_overlay(ThinAxis axis)
     auto& axis_state = thin_axis(axis);
 
     // 淡出時間到了就先結束（要在算位置之前：結束後滑塊回到平常的粗細）
-    if (axis_state.fading && GetTickCount64() - axis_state.fade_start >= thin_fade_ms)
+    if (axis_state.fading && GetTickCount64() - axis_state.fade_start >= thin_fade_duration(axis == ThinAxis::vertical))
         stop_thin_fade(axis);
+
+    // 垂直那條剛變粗的那一刻開始淡入（要在算位置之前：粗細跟著淡入）
+    const auto engaged = is_thin_engaged(axis);
+
+    if (axis == ThinAxis::vertical && engaged && !axis_state.was_engaged)
+        begin_thin_appear(axis);
+
+    axis_state.was_engaged = engaged;
+
+    if (axis_state.appearing && !engaged)
+        axis_state.appearing = false;
 
     const auto geometry = m_thin_active ? get_thin_scrollbar_geometry(axis) : std::nullopt;
 
@@ -500,10 +534,24 @@ void AlbumListWindow::update_thin_overlay(ThinAxis axis)
     const auto colour = m_item_colours->get_colour(cui::colours::colour_text);
     BYTE alpha = thin_rest_alpha(axis);
 
-    if (axis_state.dragging || axis_state.thumb_hot || axis_state.pointer_near) {
+    if (engaged) {
         // 滑鼠又回來了：淡出中就立刻停掉
         stop_thin_fade(axis);
-        alpha = axis_state.dragging || axis_state.thumb_hot ? thin_alpha_hot : thin_alpha_near;
+        const BYTE target = axis_state.dragging || axis_state.thumb_hot ? thin_alpha_hot : thin_alpha_near;
+
+        if (axis_state.appearing) {
+            const auto t = thin_appear_progress(axis);
+            alpha = static_cast<BYTE>(std::lround(axis_state.appear_from + (target - axis_state.appear_from) * t));
+
+            if (t >= 1.0) {
+                axis_state.appearing = false;
+
+                if (axis_state.overlay)
+                    KillTimer(axis_state.overlay, thin_fade_timer_id);
+            }
+        } else {
+            alpha = target;
+        }
     } else if (axis_state.fading) {
         const auto t = thin_fade_progress(axis);
         alpha = static_cast<BYTE>(std::lround(axis_state.fade_from + (alpha - axis_state.fade_from) * t));
@@ -523,6 +571,10 @@ void AlbumListWindow::update_thin_overlay(ThinAxis axis)
 
         SetWindowLongPtr(axis_state.overlay, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         axis_state.overlay_shown = false;
+
+        // 淡入在浮層還沒建立前就開始了：計時器現在才掛得上去
+        if (axis_state.appearing)
+            SetTimer(axis_state.overlay, thin_fade_timer_id, thin_fade_tick_ms, nullptr);
     }
 
     const auto width = state.strip.right - state.strip.left;
@@ -604,7 +656,9 @@ double AlbumListWindow::thin_fade_progress(ThinAxis axis) const
     if (!state.fading)
         return 1.0;
 
-    return std::clamp(static_cast<double>(GetTickCount64() - state.fade_start) / static_cast<double>(thin_fade_ms), 0.0, 1.0);
+    return std::clamp(static_cast<double>(GetTickCount64() - state.fade_start)
+            / static_cast<double>(thin_fade_duration(axis == ThinAxis::vertical)),
+        0.0, 1.0);
 }
 
 // 滑塊現在的粗細（實際像素）：靠近或拖曳中是粗的；淡出中，平常看得到的那條跟著不透明度一起慢慢變細
@@ -616,8 +670,12 @@ float AlbumListWindow::thin_thumb_thickness(ThinAxis axis) const
     const auto near_width = static_cast<float>(uih::scale_dpi_value(thin_thumb_near_width));
     const auto rest_width = static_cast<float>(uih::scale_dpi_value(thin_thumb_rest_width));
 
-    if (state.pointer_near || state.dragging)
+    if (is_thin_engaged(axis)) {
+        if (state.appearing)
+            return state.appear_from_thickness
+                + (near_width - state.appear_from_thickness) * static_cast<float>(thin_appear_progress(axis));
         return near_width;
+    }
 
     if (!state.fading)
         return rest_width;
@@ -625,7 +683,117 @@ float AlbumListWindow::thin_thumb_thickness(ThinAxis axis) const
     if (thin_rest_alpha(axis) == thin_alpha_hidden)
         return near_width;
 
-    return near_width + (rest_width - near_width) * static_cast<float>(thin_fade_progress(axis));
+    // 從開始淡出當下的粗細收回去（淡入到一半就離開時，不會先跳回最粗）
+    const auto from = state.fade_from_thickness > 0.f ? state.fade_from_thickness : near_width;
+    return from + (rest_width - from) * static_cast<float>(thin_fade_progress(axis));
+}
+
+// 現在該不該是「粗的」樣子：滑鼠在細捲軸上、拖曳中；垂直那條另外加上滑鼠在整個區塊裡
+bool AlbumListWindow::is_thin_engaged(ThinAxis axis) const
+{
+    const auto& state = thin_axis(axis);
+    return state.pointer_near || state.dragging || (axis == ThinAxis::vertical && m_thin_in_panel);
+}
+
+// 淡入進度 0～1（等速）；用 steady_clock，淡入只有 100 ms，GetTickCount64 的 15.6 ms 精度太粗
+double AlbumListWindow::thin_appear_progress(ThinAxis axis) const
+{
+    const auto& state = thin_axis(axis);
+
+    if (!state.appearing)
+        return 1.0;
+
+    const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - state.appear_start);
+    return std::clamp(elapsed.count() / static_cast<double>(thin_appear_ms), 0.0, 1.0);
+}
+
+// 從目前畫著的樣子開始變粗變亮；平常隱藏的那條只淡入、粗細直接是粗的（跟以前出現時一樣）
+void AlbumListWindow::begin_thin_appear(ThinAxis axis)
+{
+    auto& state = thin_axis(axis);
+    const auto near_width = static_cast<float>(uih::scale_dpi_value(thin_thumb_near_width));
+    const auto rest_width = static_cast<float>(uih::scale_dpi_value(thin_thumb_rest_width));
+    const auto shown = state.overlay && state.overlay_shown;
+    const auto hidden = thin_rest_alpha(axis) == thin_alpha_hidden;
+
+    state.appear_from = shown ? state.overlay_state.alpha : thin_rest_alpha(axis);
+    state.appear_from_thickness
+        = hidden ? near_width : (shown && state.overlay_state.thumb_thickness > 0.f ? state.overlay_state.thumb_thickness : rest_width);
+
+    stop_thin_fade(axis);
+    state.appearing = true;
+    state.appear_start = std::chrono::steady_clock::now();
+
+    if (state.overlay)
+        SetTimer(state.overlay, thin_fade_timer_id, thin_fade_tick_ms, nullptr);
+}
+
+// 游標還在不在資料夾樹區塊裡：面板的範圍（樹＋搜尋框那一列），加上正上方 Columns UI 側欄的頂排（☰／全部收合）；
+// 而且游標底下是 fb2k 自己的視窗（被別的程式蓋住就不算）
+bool AlbumListWindow::is_pointer_in_thin_panel() const
+{
+    const auto panel = get_wnd();
+
+    if (!panel)
+        return false;
+
+    POINT pt{};
+    RECT area{};
+
+    if (!GetCursorPos(&pt) || !GetWindowRect(panel, &area))
+        return false;
+
+    const auto root = GetAncestor(panel, GA_ROOT);
+    const POINT above{(area.left + area.right) / 2, area.top - 2};
+
+    if (const auto top_row = WindowFromPoint(above); top_row && GetAncestor(top_row, GA_ROOT) == root) {
+        RECT row{};
+        // 只認寬度跟面板差不多、底邊貼著面板頂邊的那一排，免得把整個主視窗算進來
+        if (GetWindowRect(top_row, &row) && row.bottom >= area.top - 4 && row.left >= area.left - 4
+            && row.right <= area.right + 4 && area.top - row.top < uih::scale_dpi_value(80))
+            area.top = std::min(area.top, row.top);
+    }
+
+    if (!PtInRect(&area, pt))
+        return false;
+
+    const auto under = WindowFromPoint(pt);
+    return under && GetAncestor(under, GA_ROOTOWNER) == GetAncestor(panel, GA_ROOTOWNER);
+}
+
+// 樹、面板（搜尋框那一列）、細捲軸收到滑鼠移動時呼叫：進到區塊就讓垂直那條變粗，開始每 100 ms 檢查有沒有離開
+void AlbumListWindow::note_thin_pointer_in_panel()
+{
+    if (!m_thin_active || m_thin_in_panel)
+        return;
+
+    const auto& vertical = thin_axis(ThinAxis::vertical);
+
+    // 沒有垂直捲軸（內容放得下）就不用管
+    if (!vertical.overlay)
+        return;
+
+    m_thin_in_panel = true;
+    SetTimer(vertical.overlay, thin_panel_poll_timer_id, thin_panel_poll_ms, nullptr);
+    update_thin_overlay(ThinAxis::vertical);
+}
+
+void AlbumListWindow::poll_thin_panel_pointer()
+{
+    if (!m_thin_in_panel || is_pointer_in_thin_panel())
+        return;
+
+    m_thin_in_panel = false;
+    auto& vertical = thin_axis(ThinAxis::vertical);
+
+    if (vertical.overlay)
+        KillTimer(vertical.overlay, thin_panel_poll_timer_id);
+
+    // 拖曳中、或游標正停在細捲軸上（理論上不會，保險）就等那邊結束時再淡出
+    if (!is_thin_engaged(ThinAxis::vertical))
+        start_thin_fade(ThinAxis::vertical);
+
+    update_thin_overlay(ThinAxis::vertical);
 }
 
 // 從目前畫著的不透明度開始淡出到平常的值；本來就不比平常亮（或浮層沒顯示）就不用淡
@@ -637,7 +805,9 @@ void AlbumListWindow::start_thin_fade(ThinAxis axis)
         return;
 
     state.fading = true;
+    state.appearing = false;
     state.fade_from = state.overlay_state.alpha;
+    state.fade_from_thickness = state.overlay_state.thumb_thickness;
     state.fade_start = GetTickCount64();
     SetTimer(state.overlay, thin_fade_timer_id, thin_fade_tick_ms, nullptr);
 }
@@ -835,12 +1005,20 @@ void AlbumListWindow::end_thin_scrollbar_drag(ThinAxis axis, bool release_captur
     const auto over_overlay = state.overlay && state.overlay_shown && GetWindowRect(state.overlay, &overlay_rect)
         && PtInRect(&overlay_rect, pt);
 
-    // 放開時游標已經在滑軌外面：淡出（不是直接消失）
-    if (!over_overlay)
-        start_thin_fade(axis);
-
     state.pointer_near = false;
     state.thumb_hot = false;
+
+    // 垂直那條：放開時游標還在區塊裡就維持粗的（拖曳中游標跑出去過，輪詢可能已經停了，這裡重新接上）
+    const auto still_in_panel = axis == ThinAxis::vertical && m_thin_active && is_pointer_in_thin_panel();
+
+    if (still_in_panel && !m_thin_in_panel && state.overlay) {
+        m_thin_in_panel = true;
+        SetTimer(state.overlay, thin_panel_poll_timer_id, thin_panel_poll_ms, nullptr);
+    }
+
+    // 放開時游標已經在滑軌外面（垂直那條是已經離開區塊）：淡出（不是直接消失）
+    if (!over_overlay && !still_in_panel)
+        start_thin_fade(axis);
 
     if (over_overlay && m_wnd_tv) {
         ScreenToClient(m_wnd_tv, &pt);
@@ -876,6 +1054,7 @@ LRESULT AlbumListWindow::on_thin_overlay_message(HWND wnd, UINT msg, WPARAM wp, 
             return 0;
         }
 
+        note_thin_pointer_in_panel();
         update_thin_scrollbar_hover(axis, pt);
         return 0;
     }
@@ -883,9 +1062,13 @@ LRESULT AlbumListWindow::on_thin_overlay_message(HWND wnd, UINT msg, WPARAM wp, 
         state.tracking_leave = false;
 
         if (!state.dragging && (state.pointer_near || state.thumb_hot)) {
-            start_thin_fade(axis);
             state.pointer_near = false;
             state.thumb_hot = false;
+
+            // 垂直那條：游標只是回到樹上（還在區塊裡）就維持粗的，離開區塊由輪詢負責淡出
+            if (!is_thin_engaged(axis))
+                start_thin_fade(axis);
+
             update_thin_overlay(axis);
         }
 
@@ -925,6 +1108,11 @@ LRESULT AlbumListWindow::on_thin_overlay_message(HWND wnd, UINT msg, WPARAM wp, 
     case WM_TIMER:
         if (wp == thin_fade_timer_id) {
             update_thin_overlay(axis);
+            return 0;
+        }
+
+        if (wp == thin_panel_poll_timer_id) {
+            poll_thin_panel_pointer();
             return 0;
         }
 
