@@ -257,6 +257,8 @@ private:
         std::chrono::steady_clock::time_point appear_start{};
         // 上一次更新時是不是「粗的」狀態，用來抓剛變粗的那一刻
         bool was_engaged{};
+        // 上一次更新時的目標亮度（滑塊上或滑塊旁邊）；變了就用淡入慢慢過去（2026-11-26，兩條都用）
+        BYTE was_target{};
         HWND overlay{};
         bool overlay_shown{};
         ThinOverlayState overlay_state{};

@@ -51,7 +51,8 @@ ULONGLONG thin_fade_duration(bool vertical)
     return vertical ? thin_fade_vertical_ms : thin_fade_ms;
 }
 
-// 2026-11-25 使用者要垂直那條跟 VS Code 一樣：滑鼠在整個資料夾樹區塊裡就是粗的，離開區塊才慢慢縮（播放清單、水平那條不變）。
+// 2026-11-25 使用者要垂直那條跟 VS Code 一樣：滑鼠在整個資料夾樹區塊裡就是粗的，離開區塊才慢慢縮（水平那條不變）。
+// 播放清單 2026-11-26 改成右緣 48 DIP 的緩衝帶（使用者不要整個清單都粗），淡入、淡出時間跟這裡一樣（ui_helpers 的 list_view_scroll.cpp）。
 // 進來時 100 ms 從目前的樣子變粗變亮（VS Code 的淡入也是 100 ms；一進區塊就從細跳到粗會很明顯，淡入的計時器跟淡出共用）。
 // 子視窗之間移動會一直收到「離開」，所以不靠 TrackMouseEvent 判斷離開區塊，改成在區塊裡時每 100 ms 看一次游標位置
 constexpr ULONGLONG thin_appear_ms = 100;
@@ -503,13 +504,18 @@ void AlbumListWindow::update_thin_overlay(ThinAxis axis)
     if (axis_state.fading && GetTickCount64() - axis_state.fade_start >= thin_fade_duration(axis == ThinAxis::vertical))
         stop_thin_fade(axis);
 
-    // 垂直那條剛變粗的那一刻開始淡入（要在算位置之前：粗細跟著淡入）
+    // 垂直那條剛變粗的那一刻開始淡入（要在算位置之前：粗細跟著淡入）。
+    // 滑塊上／滑塊旁邊之間切換（目標亮度變了）也用淡入慢慢過去，兩條都是（2026-11-26 使用者錄影：一格內暗掉一截很明顯）
     const auto engaged = is_thin_engaged(axis);
+    const BYTE target = axis_state.dragging || axis_state.thumb_hot ? thin_alpha_hot : thin_alpha_near;
 
-    if (axis == ThinAxis::vertical && engaged && !axis_state.was_engaged)
+    if (engaged
+        && ((axis == ThinAxis::vertical && !axis_state.was_engaged)
+            || (axis_state.was_engaged && target != axis_state.was_target)))
         begin_thin_appear(axis);
 
     axis_state.was_engaged = engaged;
+    axis_state.was_target = target;
 
     if (axis_state.appearing && !engaged)
         axis_state.appearing = false;
@@ -537,7 +543,6 @@ void AlbumListWindow::update_thin_overlay(ThinAxis axis)
     if (engaged) {
         // 滑鼠又回來了：淡出中就立刻停掉
         stop_thin_fade(axis);
-        const BYTE target = axis_state.dragging || axis_state.thumb_hot ? thin_alpha_hot : thin_alpha_near;
 
         if (axis_state.appearing) {
             const auto t = thin_appear_progress(axis);
