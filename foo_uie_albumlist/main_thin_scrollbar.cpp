@@ -52,7 +52,7 @@ ULONGLONG thin_fade_duration(bool vertical)
 }
 
 // 2026-11-25 使用者要垂直那條跟 VS Code 一樣：滑鼠在整個資料夾樹區塊裡就是粗的，離開區塊才慢慢縮（水平那條不變）。
-// 播放清單 2026-11-26 改成右緣 48 DIP 的緩衝帶（使用者不要整個清單都粗），淡入、淡出時間跟這裡一樣（ui_helpers 的 list_view_scroll.cpp）。
+// 播放清單 2026-11-26 改成右緣 88 DIP 的緩衝帶（使用者不要整個清單都粗），淡入、淡出時間跟這裡一樣（ui_helpers 的 list_view_scroll.cpp）。
 // 進來時 100 ms 從目前的樣子變粗變亮（VS Code 的淡入也是 100 ms；一進區塊就從細跳到粗會很明顯，淡入的計時器跟淡出共用）。
 // 子視窗之間移動會一直收到「離開」，所以不靠 TrackMouseEvent 判斷離開區塊，改成在區塊裡時每 100 ms 看一次游標位置
 constexpr ULONGLONG thin_appear_ms = 100;
