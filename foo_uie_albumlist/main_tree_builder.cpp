@@ -416,21 +416,29 @@ void g_node_remove_tracks_recur(const node_ptr& ptr, const metadb_handle_list_t<
         return;
 
     size_t index{};
-    bit_array_bittable mask(count);
-    bool b_found{false};
-
     const metadb_handle_ptr* p_entries = ptr->get_tracks().get_ptr();
     const node_ptr* p_nodes = ptr->get_children().data();
 
+    // Nocturne（2026-11-30）：節點的曲目包含底下所有子節點的曲目（process_level_recur_t 的 set_data 放整段），
+    // 這個節點沒有要拔的曲目，子節點也不會有，不用往下走；遮罩也等找到才配置。
+    // 原本每個節點都配置遮罩、走遍整棵樹：Columns UI 拖進度條時每約 30 ms 對播放中的曲目送一次 dispatch_refresh，
+    // 每次在主執行緒花 7～22 ms（大多是配置遮罩的 malloc），進度條圓點停一格再跳一大步
+    size_t first{count};
     for (size_t i{0}; i < count; i++) {
         if (pfc::bsearch_simple_inline_t(p_tracks.get_ptr(), p_tracks.get_count(), p_entries[i], index)) {
-            mask.set(i, true);
-            b_found = true;
+            first = i;
+            break;
         }
     }
+    if (first == count)
+        return;
 
-    if (b_found)
-        ptr->remove_tracks(mask);
+    bit_array_bittable mask(count);
+    for (size_t i{first}; i < count; i++) {
+        if (pfc::bsearch_simple_inline_t(p_tracks.get_ptr(), p_tracks.get_count(), p_entries[i], index))
+            mask.set(i, true);
+    }
+    ptr->remove_tracks(mask);
 
     count = ptr->get_children().size();
     for (size_t i{0}; i < count; i++) {
