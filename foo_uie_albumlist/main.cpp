@@ -46,11 +46,11 @@ constexpr GUID go_to_playing_folder_command_guid
 constexpr auto go_to_playing_folder_command_name = "Go to playing folder";
 constexpr auto go_to_playing_folder_command_description
     = "Selects the folder of the playing track in Album list and shows its tracks. If the track is still in a "
-      "playlist, only switches to that playlist.";
+      "playlist, only switches to that playlist. Collapses the now playing page if it is open.";
 #else
 constexpr auto go_to_playing_folder_command_name = "回到正在播放的資料夾";
 constexpr auto go_to_playing_folder_command_description
-    = "在 Album list 選到正在播放那首歌的資料夾並顯示它的清單；歌還在某份播放清單裡時只切到那份清單。";
+    = "在 Album list 選到正在播放那首歌的資料夾並顯示它的清單；歌還在某份播放清單裡時只切到那份清單。播放頁展開時會順便收回。";
 #endif
 
 // Nocturne：搜尋框各部分的尺寸，單位是 96 DPI 下的像素，使用時依視窗 DPI 換算
@@ -801,12 +801,9 @@ void AlbumListWindow::clear_filter_text()
     SetFocus(m_wnd_edit);
 }
 
-bool AlbumListWindow::s_focus_filter()
+// 展開的播放頁蓋住主畫面時收回（命令由自編版 Columns UI 提供，沒有就略過；用「已勾選」判斷現在是不是展開）
+static void collapse_now_playing_page()
 {
-    if (s_instances.get_count() == 0)
-        return false;
-
-    // 展開的播放頁蓋住主畫面時先收回（命令由自編版 Columns UI 提供，沒有就略過；用「已勾選」判斷現在是不是展開）
     service_ptr_t<mainmenu_commands> toggle_command;
     uint32_t toggle_index{};
     if (menu_item_resolver::g_resolve_main_command(
@@ -816,6 +813,14 @@ bool AlbumListWindow::s_focus_filter()
         if (toggle_command->get_display(toggle_index, text, flags) && (flags & mainmenu_commands::flag_checked))
             toggle_command->execute(toggle_index, nullptr);
     }
+}
+
+bool AlbumListWindow::s_focus_filter()
+{
+    if (s_instances.get_count() == 0)
+        return false;
+
+    collapse_now_playing_page();
 
     // 優先挑畫面上看得到的面板，沒有就挑第一個（再請 Columns UI 把它顯示出來）
     AlbumListWindow* target{};
@@ -1616,8 +1621,15 @@ bool AlbumListWindow::s_go_to_playing_folder()
 {
     // 有好幾個面板時只對第一個有視窗的做（跟設定改了重送的做法一樣）
     for (auto&& instance : s_instances) {
-        if (instance->get_wnd())
-            return instance->go_to_playing_folder();
+        if (!instance->get_wnd())
+            continue;
+
+        if (!instance->go_to_playing_folder())
+            return false;
+
+        // 播放頁展開時，樹和清單在它後面換好也看不到，所以做到了就收回（沒在播、找不到資料夾時不收）
+        collapse_now_playing_page();
+        return true;
     }
     return false;
 }
