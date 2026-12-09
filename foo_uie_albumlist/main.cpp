@@ -1465,13 +1465,10 @@ node_ptr AlbumListWindow::find_node_by_path(std::string_view path, bool& exact) 
     return current;
 }
 
-void AlbumListWindow::reveal_and_select_node(const node_ptr& target)
+void AlbumListWindow::reveal_and_select_node(const node_ptr& target, const node_ptr& also_reveal)
 {
-    if (!m_wnd_tv || !target)
+    if (!m_wnd_tv || (!target && !also_reveal))
         return;
-
-    auto ancestors = target->get_parents(); // 由近到遠，最後一個是根節點
-    std::ranges::reverse(ancestors);
 
     // 連續展開好幾層會一格一格閃：整段暫停重畫，做完一次畫好。
     // 傳 nullptr：路上每一層展開完成的通知（TVN_ITEMEXPANDED）不會提早恢復重畫，等最後自己恢復
@@ -1479,45 +1476,65 @@ void AlbumListWindow::reveal_and_select_node(const node_ptr& target)
 
     bool expanded_any{};
 
-    for (const auto& node : ancestors) {
-        // 樹是「展開時才把子項目放進畫面」，由程式選深層節點時路上每一層要自己先放
-        if (!node->m_children_inserted)
-            TreeViewPopulator::s_setup_children(m_wnd_tv, node);
+    // 把 node 上面每一層放進畫面並展開，回傳它的上一層
+    const auto expand_ancestors = [&](const node_ptr& node) -> node_ptr {
+        if (!node)
+            return {};
 
-        // 沒有顯示根節點時，根節點沒有對應的項目
-        if (!node->m_ti)
-            continue;
+        auto ancestors = node->get_parents(); // 由近到遠，最後一個是根節點
+        std::ranges::reverse(ancestors);
 
-        if (!(TreeView_GetItemState(m_wnd_tv, node->m_ti, TVIS_EXPANDED) & TVIS_EXPANDED)) {
-            TreeView_Expand(m_wnd_tv, node->m_ti, TVE_EXPAND);
-            expanded_any = true;
+        for (const auto& ancestor : ancestors) {
+            // 樹是「展開時才把子項目放進畫面」，由程式選深層節點時路上每一層要自己先放
+            if (!ancestor->m_children_inserted)
+                TreeViewPopulator::s_setup_children(m_wnd_tv, ancestor);
+
+            // 沒有顯示根節點時，根節點沒有對應的項目
+            if (!ancestor->m_ti)
+                continue;
+
+            if (!(TreeView_GetItemState(m_wnd_tv, ancestor->m_ti, TVIS_EXPANDED) & TVIS_EXPANDED)) {
+                TreeView_Expand(m_wnd_tv, ancestor->m_ti, TVE_EXPAND);
+                expanded_any = true;
+            }
+
+            // 節點展開過一次之後，程式送的 TVM_EXPAND 不會再發「已展開」通知，展開狀態自己記上（關閉時存的是這個）
+            ancestor->set_expanded(true);
         }
 
-        // 節點展開過一次之後，程式送的 TVM_EXPAND 不會再發「已展開」通知，展開狀態自己記上（關閉時存的是這個）
-        node->set_expanded(true);
+        return ancestors.empty() ? node_ptr{} : ancestors.back();
+    };
+
+    const auto target_parent = expand_ancestors(target);
+    const auto reveal_parent = expand_ancestors(also_reveal);
+
+    // 「展開時收合其他節點」：有展開東西才收，跟手動一層一層點開的結果一樣（照展開得比較深的那一條收）
+    if (const auto deepest_parent = reveal_parent ? reveal_parent : target_parent;
+        expanded_any && cfg_collapse_other_nodes_on_expansion && deepest_parent)
+        collapse_other_nodes(deepest_parent);
+
+    const auto select = target && target->m_ti;
+
+    if (select) {
+        deselect_selected_nodes(target);
+
+        if (TreeView_GetSelection(m_wnd_tv) != target->m_ti)
+            TreeView_SelectItem(m_wnd_tv, target->m_ti);
+
+        if (!m_selection.contains(target))
+            manually_select_tree_item(target->m_ti, true);
+
+        TreeView_EnsureVisible(m_wnd_tv, target->m_ti);
     }
 
-    if (!target->m_ti) {
-        resume_expand_redraw(nullptr);
-        return;
-    }
-
-    // 「展開時收合其他節點」：有展開東西才收，跟手動一層一層點開的結果一樣
-    if (expanded_any && cfg_collapse_other_nodes_on_expansion && !ancestors.empty())
-        collapse_other_nodes(ancestors.back());
-
-    deselect_selected_nodes(target);
-
-    if (TreeView_GetSelection(m_wnd_tv) != target->m_ti)
-        TreeView_SelectItem(m_wnd_tv, target->m_ti);
-
-    if (!m_selection.contains(target))
-        manually_select_tree_item(target->m_ti, true);
-
-    TreeView_EnsureVisible(m_wnd_tv, target->m_ti);
+    // 後捲的算數：兩個放不進同一頁時，看得到的是 also_reveal
+    if (also_reveal && also_reveal->m_ti && also_reveal != target)
+        TreeView_EnsureVisible(m_wnd_tv, also_reveal->m_ti);
 
     resume_expand_redraw(nullptr);
-    update_selection_holder();
+
+    if (select)
+        update_selection_holder();
 }
 
 bool AlbumListWindow::go_to_playing_folder()
@@ -1530,19 +1547,72 @@ bool AlbumListWindow::go_to_playing_folder()
 
     const auto api = playlist_manager::get();
 
-    // 歌還在某份清單裡（核心還知道它是第幾項）：切到那份清單、把那首捲到看得到，樹的選取不動
+    // 歌所在的資料夾（只有資料夾結構檢視算得出來）。不管下面走哪一條，樹最後都展開到這裡、捲到看得到
+    // （2026-12-09 使用者要求：按下去等於 Columns UI 的「Activate now playing」（F4）再加上樹展開到歌的資料夾）
+    std::string track_folder;
+    if (is_bydir()) {
+        pfc::string8 relative_path;
+        if (library_manager::get()->get_relative_path(track, relative_path)) {
+            track_folder = relative_path.c_str();
+            std::ranges::replace(track_folder, '/', '\\');
+            const auto last_separator = track_folder.find_last_of('\\');
+            track_folder = last_separator == std::string::npos ? std::string{} : track_folder.substr(0, last_separator);
+        }
+    }
+
+    // 這首歌開始播時「目前選取資料夾」顯示的那個節點（fb2k 重開過、從別份清單播的就沒有）
+    const auto origin = alp::get_playing_origin_path();
+
+    // 整條路徑都找到才回傳節點
+    const auto find_exact = [this](const std::string& path) -> node_ptr {
+        if (path.empty())
+            return {};
+
+        bool exact{};
+        auto node = find_node_by_path(path, exact);
+        return exact ? node : node_ptr{};
+    };
+
+    // 搜尋框有字時樹是篩過的，要找的節點可能被篩掉：清掉搜尋字、馬上重建（不等打字用的 0.5 秒延遲）。重建不會送歌
+    const auto clear_filter = [this] {
+        SetWindowText(m_wnd_edit, L"");
+        if (m_timer) {
+            KillTimer(get_wnd(), EDIT_TIMER_ID);
+            m_timer = false;
+        }
+        refresh_tree(true);
+    };
+
+    // 歌還在某份清單裡（核心還知道它是第幾項）：跟 F4 一樣切到那份清單，那首設成焦點、選取、捲到看得到
     size_t playing_playlist{};
     size_t playing_item{};
     if (api->get_playing_item_location(&playing_playlist, &playing_item)) {
-        if (api->get_active_playlist() != playing_playlist)
-            api->set_active_playlist(playing_playlist);
+        api->highlight_playing_item();
 
-        api->playlist_set_focus_item(playing_playlist, playing_item);
-        api->playlist_ensure_visible(playing_playlist, playing_item);
+        if (!m_wnd_tv)
+            return true;
 
-        if (m_wnd_tv) {
-            if (const auto caret = TreeView_GetSelection(m_wnd_tv))
-                TreeView_EnsureVisible(m_wnd_tv, caret);
+        // 從「目前選取資料夾」播的：清單內容就是當初點的那個節點的（中間重送過的話，核心早就不認得正在播的是第幾項），
+        // 所以選取被「全部收合」之類的移走時選回去，不用重送。從別份清單播的不動選取
+        const auto from_autosend = !origin.empty() && playing_playlist == alp::find_autosend_playlist(m_view);
+
+        auto origin_node = from_autosend ? find_exact(origin) : node_ptr{};
+        auto folder_node = find_exact(track_folder);
+
+        if (filter_has_text() && ((from_autosend && !origin_node) || (!track_folder.empty() && !folder_node))) {
+            clear_filter();
+            origin_node = from_autosend ? find_exact(origin) : node_ptr{};
+            folder_node = find_exact(track_folder);
+        }
+
+        // 本來就選著的不動（選了好幾個資料夾一起播的時候，不要縮成只剩一個）
+        if (origin_node && m_selection.contains(origin_node))
+            origin_node.reset();
+
+        if (origin_node || folder_node) {
+            reveal_and_select_node(origin_node, folder_node);
+        } else if (const auto caret = TreeView_GetSelection(m_wnd_tv)) {
+            TreeView_EnsureVisible(m_wnd_tv, caret);
         }
         return true;
     }
@@ -1551,18 +1621,8 @@ bool AlbumListWindow::go_to_playing_folder()
     if (!m_wnd_tv)
         return false;
 
-    // 歌已經脫離清單：先用「開始播時的節點」，沒有記錄（fb2k 重開過）就退到歌所在的資料夾（只有資料夾結構檢視做得到）
-    auto path = alp::get_playing_origin_path();
-
-    if (path.empty() && is_bydir()) {
-        pfc::string8 relative_path;
-        if (library_manager::get()->get_relative_path(track, relative_path)) {
-            path = relative_path.c_str();
-            std::ranges::replace(path, '/', '\\');
-            const auto last_separator = path.find_last_of('\\');
-            path = last_separator == std::string::npos ? std::string{} : path.substr(0, last_separator);
-        }
-    }
+    // 歌已經脫離清單：選回「開始播時的節點」，沒有記錄就選歌所在的資料夾
+    const auto& path = origin.empty() ? track_folder : origin;
 
     if (path.empty())
         return false;
@@ -1570,14 +1630,8 @@ bool AlbumListWindow::go_to_playing_folder()
     bool exact{};
     auto target = find_node_by_path(path, exact);
 
-    // 搜尋框有字時樹是篩過的，目標可能被篩掉：清掉搜尋字、馬上重建（不等打字用的 0.5 秒延遲）再找一次
-    if (!exact && filter_has_text()) {
-        SetWindowText(m_wnd_edit, L"");
-        if (m_timer) {
-            KillTimer(get_wnd(), EDIT_TIMER_ID);
-            m_timer = false;
-        }
-        refresh_tree(true);
+    if (filter_has_text() && (!exact || (!track_folder.empty() && !find_exact(track_folder)))) {
+        clear_filter();
         target = find_node_by_path(path, exact);
     }
 
@@ -1586,7 +1640,7 @@ bool AlbumListWindow::go_to_playing_folder()
 
     const auto already_selected = m_selection.size() == 1 && m_selection.contains(target);
 
-    reveal_and_select_node(target);
+    reveal_and_select_node(target, find_exact(track_folder));
 
     if (!target->m_ti)
         return false;
@@ -1602,13 +1656,14 @@ bool AlbumListWindow::go_to_playing_folder()
             alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, false);
         }
 
-        // 焦點放到正在播的那首並捲到看得到。Columns UI 的孤立播放處理把「焦點在正在播那首」當成沒動過焦點，
-        // 歌播完照樣接它原本的下一首。正在播的是被濾掉的伴奏版時清單裡找不到，就不放
+        // 正在播的那首設成焦點、選取（跟 F4 一樣只選它）並捲到看得到。Columns UI 的孤立播放處理把「焦點在正在播那首」
+        // 當成沒動過焦點，歌播完照樣接它原本的下一首。正在播的是被濾掉的伴奏版時清單裡找不到，就不放
         if (const auto playlist = alp::find_autosend_playlist(m_view); playlist != pfc_infinite) {
             metadb_handle_list items;
             api->playlist_get_all_items(playlist, items);
             if (const auto index = items.find_item(track); index != pfc_infinite) {
                 api->playlist_set_focus_item(playlist, index);
+                api->playlist_set_selection(playlist, bit_array_true(), bit_array_one(index));
                 api->playlist_ensure_visible(playlist, index);
             }
         }

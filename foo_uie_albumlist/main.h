@@ -203,7 +203,9 @@ private:
     // 中途找不到（資料夾改名、搬走、被搜尋框篩掉）回傳找得到的最深那一層，連第一層都找不到回傳空的
     node_ptr find_node_by_path(std::string_view path, bool& exact) const;
     // 由程式選到某個節點：上層還沒放進畫面的先放、展開，選取它並捲到看得到。不送歌（程式選取時樹本來就不送）
-    void reveal_and_select_node(const node_ptr& target);
+    // also_reveal：另外把這個節點的上層也展開、捲到看得到，但不選它（歌所在的資料夾；兩個放不進同一頁時以它為準）。
+    // target 給空的就只展開 also_reveal、不動選取
+    void reveal_and_select_node(const node_ptr& target, const node_ptr& also_reveal = {});
     bool go_to_playing_folder();
 
     void update_shift_start_node();
