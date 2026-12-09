@@ -146,6 +146,75 @@ void remember_autosend_nodes(const std::vector<node_ptr>& nodes)
     last_autosend_path = std::move(path);
 }
 
+// Nocturne（2026-12-09）：「回到正在播放的資料夾」用。使用者逛到別的資料夾後，「目前選取資料夾」已經換成別的內容，
+// 事後問不到正在播的那首當初是從哪個節點播的，所以每首歌開始播的那一刻記下來。
+// 以下兩個值只在主執行緒讀寫（送歌、播放回呼、主選單命令都在主執行緒）
+// - last_sent_playlist_name：最近一次把節點送進去的是哪一份清單（用名稱記，清單的編號會因為增刪、拖動而變）
+// - playing_origin_path：這首歌開始播時那份清單顯示的節點路徑（格式同 last_autosend_path）；
+//   歌不是從那份清單播的、或已經停止時是空字串。fb2k 重開後第一首也沒有（上面的記錄只在記憶體裡）
+std::string last_sent_playlist_name;
+std::string playing_origin_path;
+
+void remember_sent_playlist(size_t playlist)
+{
+    last_sent_playlist_name.clear();
+    pfc::string8 name;
+    if (playlist != pfc_infinite && playlist_manager::get()->playlist_get_name(playlist, name))
+        last_sent_playlist_name = name.c_str();
+}
+
+void update_playing_origin_path()
+{
+    playing_origin_path.clear();
+
+    if (!play_control::get()->is_playing())
+        return;
+
+    const auto api = playlist_manager::get();
+    size_t playlist{};
+    size_t item{};
+    if (!api->get_playing_item_location(&playlist, &item))
+        return;
+
+    pfc::string8 name;
+    if (!api->playlist_get_name(playlist, name) || last_sent_playlist_name != name.c_str())
+        return;
+
+    std::scoped_lock lock(last_autosend_path_mutex);
+    playing_origin_path = last_autosend_path;
+}
+
+class PlayingOriginCallback : public play_callback_static {
+public:
+    unsigned get_flags() override { return flag_on_playback_new_track | flag_on_playback_stop; }
+
+    void on_playback_new_track(metadb_handle_ptr) override
+    {
+        // 核心送這個回呼的當下，「正在播的是哪份清單的第幾項」還沒更新（2026-12-09 在 219 實測：當下問會問不到，
+        // 結果永遠沒有記錄）。排到主執行緒的下一輪再看，跟自編版 Columns UI 的下一首卡片同一個做法
+        playing_origin_path.clear();
+        fb2k::inMainThread([] { update_playing_origin_path(); });
+    }
+
+    void on_playback_stop(play_control::t_stop_reason reason) override
+    {
+        // 換歌時核心也會先送一次「停止」（starting_another），那時不清，接著的 on_playback_new_track 會重記
+        if (reason != play_control::stop_reason_starting_another)
+            playing_origin_path.clear();
+    }
+
+    void on_playback_starting(play_control::t_track_command, bool) override {}
+    void on_playback_seek(double) override {}
+    void on_playback_pause(bool) override {}
+    void on_playback_edited(metadb_handle_ptr) override {}
+    void on_playback_dynamic_info(const file_info&) override {}
+    void on_playback_dynamic_info_track(const file_info&) override {}
+    void on_playback_time(double) override {}
+    void on_volume_change(float) override {}
+};
+
+play_callback_static_factory_t<PlayingOriginCallback> playing_origin_callback;
+
 // 標題格式欄位 %albumlist_sent_path%：一律存在（沒有節點時是空字串），
 // 標頭拿「?」（欄位不存在＝還沒換新版 Album list）跟空字串分辨，舊版就退回原本的判斷
 class AutosendPathFieldProvider : public metadb_display_field_provider {
@@ -195,6 +264,10 @@ void send_nodes_to_playlist(const std::vector<node_ptr>& nodes, bool replace_con
         }
     } else
         send_tracks_to_playlist(tracks.tracks(), replace_contents);
+
+    // 換掉整份內容時記下是哪一份清單（附加時節點路徑本來就記成空的，不用管）
+    if (replace_contents)
+        remember_sent_playlist(playlist_manager::get()->get_active_playlist());
 
     if (replace_contents && cfg_play_on_send) {
         playlist_manager::get()->reset_playing_playlist();
@@ -250,6 +323,7 @@ void send_nodes_to_autosend_playlist(const std::vector<node_ptr>& nodes, const c
     remember_autosend_nodes(nodes);      // 先記下來再改清單：標頭收到清單變動事件時讀得到這次的節點
     const auto api = playlist_manager::get();
     const auto index = api->find_or_create_playlist(get_autosend_playlist_name(view), pfc_infinite);
+    remember_sent_playlist(index);
 
     api->playlist_undo_backup(index);
     api->playlist_clear(index);
@@ -279,6 +353,8 @@ void refresh_autosend_playlist(const std::vector<node_ptr>& nodes, const char* v
 
     if (playlist == pfc_infinite)
         return;
+
+    remember_sent_playlist(playlist);
 
     metadb_handle_list old_items;
     api->playlist_get_all_items(playlist, old_items);
@@ -422,5 +498,15 @@ bool is_autosend_playlist_active(const char* view)
         return false;
 
     return api->find_playlist(get_autosend_playlist_name(view), pfc_infinite) == active;
+}
+
+size_t find_autosend_playlist(const char* view)
+{
+    return playlist_manager::get()->find_playlist(get_autosend_playlist_name(view), pfc_infinite);
+}
+
+std::string get_playing_origin_path()
+{
+    return playing_origin_path;
 }
 } // namespace alp

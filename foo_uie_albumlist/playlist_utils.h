@@ -30,5 +30,11 @@ void send_nodes_to_autosend_playlist(
 void refresh_autosend_playlist(const std::vector<node_ptr>& nodes, const char* view);
 // 正在看的播放清單是不是自動送出的那一份（還沒建立過也算不是）
 bool is_autosend_playlist_active(const char* view);
+// 自動送出的那一份清單是第幾份；還沒建立過回傳 pfc_infinite
+size_t find_autosend_playlist(const char* view);
+// 自編版新增（2026-12-09）：正在播的這首開始播時，送歌的那份清單顯示的是哪個節點
+// （從最上層一路下來的名稱用「\」接起來，格式同 %albumlist_sent_path%）。
+// 歌不是從那份清單播的、沒在播、或 fb2k 重開後還沒換過歌時是空字串。只能在主執行緒呼叫
+std::string get_playing_origin_path();
 
 } // namespace alp

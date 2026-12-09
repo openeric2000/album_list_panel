@@ -38,6 +38,21 @@ constexpr auto search_album_list_command_description
     = "把焦點移到 Album list 的搜尋框（必要時先收回播放頁、顯示搜尋框）。";
 #endif
 
+// Nocturne（2026-12-09）：主選單命令「回到正在播放的資料夾」（自編版 Columns UI 的側欄頂排按鈕也是執行這個命令）
+constexpr GUID go_to_playing_folder_command_guid
+    = {0xed8a7765, 0xddaa, 0x4962, {0xad, 0x64, 0x3f, 0x01, 0x8d, 0x7f, 0x8b, 0x14}};
+
+#ifdef NOCTURNE_LANG_EN
+constexpr auto go_to_playing_folder_command_name = "Go to playing folder";
+constexpr auto go_to_playing_folder_command_description
+    = "Selects the folder of the playing track in Album list and shows its tracks. If the track is still in a "
+      "playlist, only switches to that playlist.";
+#else
+constexpr auto go_to_playing_folder_command_name = "回到正在播放的資料夾";
+constexpr auto go_to_playing_folder_command_description
+    = "在 Album list 選到正在播放那首歌的資料夾並顯示它的清單；歌還在某份播放清單裡時只切到那份清單。";
+#endif
+
 // Nocturne：搜尋框各部分的尺寸，單位是 96 DPI 下的像素，使用時依視窗 DPI 換算
 constexpr int filter_pill_min_height = 30;
 constexpr int filter_pill_vertical_padding = 7; // 輸入框上下各留的空間（字高之外）
@@ -1399,6 +1414,214 @@ void AlbumListWindow::refresh_autosend()
         alp::refresh_autosend_playlist(get_cleaned_selection(), m_view);
 }
 
+node_ptr AlbumListWindow::find_node_by_path(std::string_view path, bool& exact) const
+{
+    exact = false;
+
+    if (!m_root)
+        return {};
+
+    node_ptr current = m_root;
+    size_t start{};
+
+    while (start < path.size()) {
+        auto end = path.find('\\', start);
+        if (end == std::string_view::npos)
+            end = path.size();
+
+        const auto name = path.substr(start, end - start);
+        start = end + 1;
+
+        if (name.empty())
+            continue;
+
+        // 先找名稱完全一樣的；資料夾結構檢視合併節點時不分大小寫，所以找不到再不分大小寫找一次
+        const auto& children = current->get_children();
+        auto iter = std::ranges::find_if(
+            children, [&name](const node_ptr& child) { return std::string_view{child->get_name()} == name; });
+
+        if (iter == children.end()) {
+            iter = std::ranges::find_if(children, [&name](const node_ptr& child) {
+                const std::string_view child_name{child->get_name()};
+                return stricmp_utf8_ex(child_name.data(), child_name.size(), name.data(), name.size()) == 0;
+            });
+        }
+
+        if (iter == children.end())
+            return current == m_root ? node_ptr{} : current;
+
+        current = *iter;
+    }
+
+    if (current == m_root)
+        return {};
+
+    exact = true;
+    return current;
+}
+
+void AlbumListWindow::reveal_and_select_node(const node_ptr& target)
+{
+    if (!m_wnd_tv || !target)
+        return;
+
+    auto ancestors = target->get_parents(); // 由近到遠，最後一個是根節點
+    std::ranges::reverse(ancestors);
+
+    // 連續展開好幾層會一格一格閃：整段暫停重畫，做完一次畫好。
+    // 傳 nullptr：路上每一層展開完成的通知（TVN_ITEMEXPANDED）不會提早恢復重畫，等最後自己恢復
+    pause_expand_redraw(nullptr);
+
+    bool expanded_any{};
+
+    for (const auto& node : ancestors) {
+        // 樹是「展開時才把子項目放進畫面」，由程式選深層節點時路上每一層要自己先放
+        if (!node->m_children_inserted)
+            TreeViewPopulator::s_setup_children(m_wnd_tv, node);
+
+        // 沒有顯示根節點時，根節點沒有對應的項目
+        if (!node->m_ti)
+            continue;
+
+        if (!(TreeView_GetItemState(m_wnd_tv, node->m_ti, TVIS_EXPANDED) & TVIS_EXPANDED)) {
+            TreeView_Expand(m_wnd_tv, node->m_ti, TVE_EXPAND);
+            expanded_any = true;
+        }
+
+        // 節點展開過一次之後，程式送的 TVM_EXPAND 不會再發「已展開」通知，展開狀態自己記上（關閉時存的是這個）
+        node->set_expanded(true);
+    }
+
+    if (!target->m_ti) {
+        resume_expand_redraw(nullptr);
+        return;
+    }
+
+    // 「展開時收合其他節點」：有展開東西才收，跟手動一層一層點開的結果一樣
+    if (expanded_any && cfg_collapse_other_nodes_on_expansion && !ancestors.empty())
+        collapse_other_nodes(ancestors.back());
+
+    deselect_selected_nodes(target);
+
+    if (TreeView_GetSelection(m_wnd_tv) != target->m_ti)
+        TreeView_SelectItem(m_wnd_tv, target->m_ti);
+
+    if (!m_selection.contains(target))
+        manually_select_tree_item(target->m_ti, true);
+
+    TreeView_EnsureVisible(m_wnd_tv, target->m_ti);
+
+    resume_expand_redraw(nullptr);
+    update_selection_holder();
+}
+
+bool AlbumListWindow::go_to_playing_folder()
+{
+    const auto playback = play_control::get();
+    metadb_handle_ptr track;
+
+    if (!playback->is_playing() || !playback->get_now_playing(track))
+        return false;
+
+    const auto api = playlist_manager::get();
+
+    // 歌還在某份清單裡（核心還知道它是第幾項）：切到那份清單、把那首捲到看得到，樹的選取不動
+    size_t playing_playlist{};
+    size_t playing_item{};
+    if (api->get_playing_item_location(&playing_playlist, &playing_item)) {
+        if (api->get_active_playlist() != playing_playlist)
+            api->set_active_playlist(playing_playlist);
+
+        api->playlist_set_focus_item(playing_playlist, playing_item);
+        api->playlist_ensure_visible(playing_playlist, playing_item);
+
+        if (m_wnd_tv) {
+            if (const auto caret = TreeView_GetSelection(m_wnd_tv))
+                TreeView_EnsureVisible(m_wnd_tv, caret);
+        }
+        return true;
+    }
+
+    // 這裡不看 m_root：搜尋框的字把樹篩到一個節點都不剩時沒有根節點，下面清掉搜尋字重建後才有
+    if (!m_wnd_tv)
+        return false;
+
+    // 歌已經脫離清單：先用「開始播時的節點」，沒有記錄（fb2k 重開過）就退到歌所在的資料夾（只有資料夾結構檢視做得到）
+    auto path = alp::get_playing_origin_path();
+
+    if (path.empty() && is_bydir()) {
+        pfc::string8 relative_path;
+        if (library_manager::get()->get_relative_path(track, relative_path)) {
+            path = relative_path.c_str();
+            std::ranges::replace(path, '/', '\\');
+            const auto last_separator = path.find_last_of('\\');
+            path = last_separator == std::string::npos ? std::string{} : path.substr(0, last_separator);
+        }
+    }
+
+    if (path.empty())
+        return false;
+
+    bool exact{};
+    auto target = find_node_by_path(path, exact);
+
+    // 搜尋框有字時樹是篩過的，目標可能被篩掉：清掉搜尋字、馬上重建（不等打字用的 0.5 秒延遲）再找一次
+    if (!exact && filter_has_text()) {
+        SetWindowText(m_wnd_edit, L"");
+        if (m_timer) {
+            KillTimer(get_wnd(), EDIT_TIMER_ID);
+            m_timer = false;
+        }
+        refresh_tree(true);
+        target = find_node_by_path(path, exact);
+    }
+
+    if (!target)
+        return false;
+
+    const auto already_selected = m_selection.size() == 1 && m_selection.contains(target);
+
+    reveal_and_select_node(target);
+
+    if (!target->m_ti)
+        return false;
+
+    if (cfg_autosend) {
+        const auto existing = alp::find_autosend_playlist(m_view);
+
+        // 本來就只選著它：清單內容已經是它的，不重送（重送會清空重建、捲回最上面），只切回那份清單
+        if (already_selected && existing != pfc_infinite) {
+            if (api->get_active_playlist() != existing)
+                api->set_active_playlist(existing);
+        } else {
+            alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, false);
+        }
+
+        // 焦點放到正在播的那首並捲到看得到。Columns UI 的孤立播放處理把「焦點在正在播那首」當成沒動過焦點，
+        // 歌播完照樣接它原本的下一首。正在播的是被濾掉的伴奏版時清單裡找不到，就不放
+        if (const auto playlist = alp::find_autosend_playlist(m_view); playlist != pfc_infinite) {
+            metadb_handle_list items;
+            api->playlist_get_all_items(playlist, items);
+            if (const auto index = items.find_item(track); index != pfc_infinite) {
+                api->playlist_set_focus_item(playlist, index);
+                api->playlist_ensure_visible(playlist, index);
+            }
+        }
+    }
+
+    return true;
+}
+
+bool AlbumListWindow::s_go_to_playing_folder()
+{
+    // 有好幾個面板時只對第一個有視窗的做（跟設定改了重送的做法一樣）
+    for (auto&& instance : s_instances) {
+        if (instance->get_wnd())
+            return instance->go_to_playing_folder();
+    }
+    return false;
+}
+
 void AlbumListWindow::update_shift_start_node()
 {
     if ((GetKeyState(VK_SHIFT) & 0x8000) == 0) {
@@ -1471,5 +1694,22 @@ public:
 };
 
 mainmenu_commands_factory_t<SearchAlbumListCommand> g_search_album_list_command;
+
+// Nocturne（2026-12-09）：「檢視」選單底下的「回到正在播放的資料夾」，可以綁快速鍵
+class GoToPlayingFolderCommand : public mainmenu_commands {
+public:
+    uint32_t get_command_count() override { return 1; }
+    GUID get_command(uint32_t index) override { return go_to_playing_folder_command_guid; }
+    void get_name(uint32_t index, pfc::string_base& out) override { out = go_to_playing_folder_command_name; }
+    bool get_description(uint32_t index, pfc::string_base& out) override
+    {
+        out = go_to_playing_folder_command_description;
+        return true;
+    }
+    GUID get_parent() override { return mainmenu_groups::view; }
+    void execute(uint32_t index, service_ptr callback) override { AlbumListWindow::s_go_to_playing_folder(); }
+};
+
+mainmenu_commands_factory_t<GoToPlayingFolderCommand> g_go_to_playing_folder_command;
 
 } // namespace

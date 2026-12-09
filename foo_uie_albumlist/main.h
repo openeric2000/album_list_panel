@@ -60,6 +60,10 @@ public:
     // 然後把焦點給搜尋框並全選文字。沒有任何 Album list 面板時回傳 false
     static bool s_focus_filter();
 
+    // Nocturne（2026-12-09）：主選單命令「回到正在播放的資料夾」的實作，對第一個有視窗的 Album list 面板做。
+    // 有做事回傳 true；沒在播、歌不在媒體庫、找不到節點時什麼都不做，回傳 false
+    static bool s_go_to_playing_folder();
+
     ~AlbumListWindow();
 
     bool is_bydir() const;
@@ -193,6 +197,14 @@ private:
     void autosend();
     // 再單擊已選取的資料夾：重新送一次（見 alp::refresh_autosend_playlist）
     void refresh_autosend();
+
+    // ---- Nocturne（2026-12-09）：回到正在播放的資料夾 ----
+    // 依路徑找節點：path 是從最上層（不含根節點）一路下來的名稱，用「\」接起來。整條都找到時 exact＝true；
+    // 中途找不到（資料夾改名、搬走、被搜尋框篩掉）回傳找得到的最深那一層，連第一層都找不到回傳空的
+    node_ptr find_node_by_path(std::string_view path, bool& exact) const;
+    // 由程式選到某個節點：上層還沒放進畫面的先放、展開，選取它並捲到看得到。不送歌（程式選取時樹本來就不送）
+    void reveal_and_select_node(const node_ptr& target);
+    bool go_to_playing_folder();
 
     void update_shift_start_node();
     void update_selection_holder();
