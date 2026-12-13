@@ -294,6 +294,7 @@
     <ClCompile Include=".\main_tree_builder.cpp" />
     <ClCompile Include=".\main_window_proc.cpp" />
     <ClCompile Include=".\node.cpp" />
+    <ClCompile Include="op_ed_order.cpp" />
     <ClCompile Include=".\prefs.cpp" />
     <ClCompile Include=".\tfhook.cpp" />
     <ClCompile Include="node_state.cpp" />
@@ -318,6 +319,7 @@
     <ClInclude Include="node_formatter.h" />
     <ClInclude Include="node_state.h" />
     <ClInclude Include="node_utils.h" />
+    <ClInclude Include="op_ed_order.h" />
     <ClInclude Include="prefs_appearance.h" />
     <ClInclude Include="prefs_behaviour.h" />
     <ClInclude Include="prefs_views.h" />

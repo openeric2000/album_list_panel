@@ -1,5 +1,7 @@
 #include "stdafx.h"
 
+#include "op_ed_order.h"
+
 void Node::sort_children()
 {
     const auto count = m_children.size();
@@ -56,6 +58,10 @@ void Node::sort_tracks()
 
     if (script.is_valid())
         fbh::sort_metadb_handle_list_by_format(m_tracks, script, nullptr);
+
+    // 動畫 OP、ED 照第幾首交錯排（OP1、ED1、OP2、ED2）；選了 fb2k 核心排序時照核心的不插手
+    if (!cfg_add_items_use_core_sort)
+        alp::interleave_numbered_op_ed(m_tracks);
 
     m_sorted = true;
 }
