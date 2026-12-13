@@ -607,6 +607,10 @@ void show_folder_playlist(
     name += folder_playlist_separator;
     name += path.c_str();
 
+    // 分頁列亮的是主清單那一頁，主清單要在（使用者把那個分頁移除過的話，這裡建回來）
+    if (activate)
+        ensure_main_playlist(view);
+
     auto playlist = find_folder_playlist(path);
     const bool create = playlist == pfc_infinite;
 
@@ -615,9 +619,6 @@ void show_folder_playlist(
         // 清單要建好馬上切過去，分頁列才會在同一輪把它那一頁拿掉（建立的當下還沒有標記，分頁列會先當成一般清單）
         if (!activate)
             return;
-
-        // 分頁列亮的是主清單那一頁，主清單要在
-        ensure_main_playlist(view);
 
         playlist = api->create_playlist(name, name.get_length(), pfc_infinite);
         if (playlist == pfc_infinite)
