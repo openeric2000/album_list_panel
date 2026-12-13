@@ -93,6 +93,9 @@ public:
     void refresh_tree_in_background();
     void on_background_tree_built(node_ptr root, std::optional<std::string> error, uint64_t generation, double build_seconds);
     void setup_tree_items();
+    // Nocturne（2026-12-13）：增量更新時子節點順序變了的那幾層（見 Node::reorder_children_after_change），
+    // 樹上已有的項目照節點順序重排。用 TVM_SORTCHILDRENCB，不刪項目，選取、展開、焦點不變，也不會觸發送歌
+    void resort_tree_children();
     void announce_tree_ready();
 
     void update_all_labels() const;
@@ -377,6 +380,7 @@ private:
     std::weak_ptr<Node> m_shift_start;
     std::optional<std::vector<node_ptr>> m_cleaned_selection;
     std::unordered_set<node_ptr> m_selection;
+    std::vector<std::weak_ptr<Node>> m_tree_children_to_resort;
     std::optional<alp::SavedNodeState> m_node_state;
     std::optional<std::vector<std::weak_ptr<Node>>> m_previous_selection;
     pfc::string m_saved_filter_query;

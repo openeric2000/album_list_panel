@@ -176,6 +176,8 @@ static void process_level_recur_t(std::span<const t_entry> items, node_ptr p_par
               return t_entry::s_compare_segment(left.segments()[level], right.segments()[level]) == 0;
           });
 
+    bool added_child{};
+
     for (auto&& chunk : chunks) {
         const auto segment = chunk.front().segments()[level];
 
@@ -183,7 +185,18 @@ static void process_level_recur_t(std::span<const t_entry> items, node_ptr p_par
         const auto next_parent = p_parent->find_or_add_child(alp::unescape_vertical_bar(segment), !b_add_only, b_new);
         process_level_recur_t<t_entry>({&chunk.front(), gsl::narrow_cast<size_t>(ranges::distance(chunk))}, next_parent,
             b_add_only || b_new, level + 1);
+
+        // Nocturne（2026-12-13）：增量更新（fb2k 開著時加檔）新建的節點，底下的子節點是照路徑順序直接接上的，
+        // 整個排一次（名稱排序＋OP／ED 交錯排），跟整棵重建時一樣。它還沒有樹項目，之後照這個順序插入
+        if (b_new && !b_add_only) {
+            next_parent->sort_children();
+            added_child = true;
+        }
     }
+
+    // 這一層多了子節點：照整棵重建時的規則重排，樹上原有的項目之後跟著重排
+    if (added_child)
+        p_parent->reorder_children_after_change();
 }
 
 namespace alp {
@@ -691,12 +704,41 @@ void AlbumListWindow::update_tree(metadb_handle_list_t<pfc::alloc_fast_aggressiv
     }
 
     setup_tree_items();
+    resort_tree_children();
 
     redraw_on_reset.reset();
 
     restore_scroll_position();
 
     announce_tree_ready();
+}
+
+void AlbumListWindow::resort_tree_children()
+{
+    auto nodes = std::move(m_tree_children_to_resort);
+    m_tree_children_to_resort.clear();
+
+    for (auto& weak_node : nodes) {
+        const auto node = weak_node.lock();
+        if (!node || !node->m_children_inserted)
+            continue;
+
+        // 根節點不顯示時，它的子項目在樹的最上層
+        const HTREEITEM parent = node->m_ti ? node->m_ti : (node->m_level == 0 ? TVI_ROOT : nullptr);
+        if (!parent)
+            continue;
+
+        // 顯示序號是子節點在節點順序裡的位置，setup_tree_items 剛照現在的順序更新過
+        TVSORTCB sort{};
+        sort.hParent = parent;
+        sort.lParam = 0;
+        sort.lpfnCompare = [](LPARAM left, LPARAM right, LPARAM) -> int {
+            const auto left_index = reinterpret_cast<Node*>(left)->get_display_index().value_or(0);
+            const auto right_index = reinterpret_cast<Node*>(right)->get_display_index().value_or(0);
+            return left_index < right_index ? -1 : (left_index > right_index ? 1 : 0);
+        };
+        TreeView_SortChildrenCB(m_wnd_tv, &sort, FALSE);
+    }
 }
 
 void AlbumListWindow::refresh_tree(bool preserve_state)

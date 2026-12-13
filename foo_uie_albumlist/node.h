@@ -61,6 +61,10 @@ public:
         std::string_view name) const;
     node_ptr find_or_add_child(std::string name, bool b_find, bool& b_new);
 
+    // Nocturne（2026-12-13）：增量更新時這一層的子節點有增減，照整棵重建時的規則重排（名稱順序＋OP／ED 交錯排）。
+    // 這一層的樹項目已經插過的話，記到視窗，等新項目插完再照節點順序重排樹上的項目
+    void reorder_children_after_change();
+
     node_ptr add_child_v2(std::string name);
 
     void mark_tracks_unsorted();

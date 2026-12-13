@@ -133,14 +133,11 @@ node_ptr Node::find_or_add_child(std::string name, bool b_find, bool& b_new)
             return *existing;
         }
 
-        // 要插入新節點：先恢復名稱順序，照原本的方式插進去，再重新交錯排
+        // 要插入新節點：先恢復名稱順序，下面照原本的方式二分搜尋插進去。
+        // 同一層後面可能還要插別的，先不交錯排；這一層處理完由 reorder_children_after_change 一次排好
         std::ranges::stable_sort(m_children,
             [](auto& left, auto& right) { return StrCmpLogicalW(left->get_name_utf16(), right->get_name_utf16()) < 0; });
-        auto [start, end] = find_child(name);
-        auto added = *m_children.insert(start, std::make_shared<Node>(name, m_window, m_level + 1, this->shared_from_this()));
-        m_op_ed_reordered = m_bydir && alp::interleave_numbered_op_ed(m_children);
-        b_new = true;
-        return added;
+        m_op_ed_reordered = false;
     }
 
     auto [start, end] = find_child(name);
@@ -162,6 +159,22 @@ node_ptr Node::add_child_v2(std::string name)
     return temp;
 }
 
+void Node::reorder_children_after_change()
+{
+    // 依格式檢視不交錯排；插入時已照名稱二分搜尋插好，刪除不改其他節點的先後，樹上的位置本來就對
+    if (!m_bydir)
+        return;
+
+    std::ranges::stable_sort(m_children,
+        [](auto& left, auto& right) { return StrCmpLogicalW(left->get_name_utf16(), right->get_name_utf16()) < 0; });
+    m_op_ed_reordered = alp::interleave_numbered_op_ed(m_children);
+
+    // 樹上已有的項目不會自己移動（新項目只會插在前一個兄弟後面），順序可能跟節點對不上：
+    // 交給視窗在插完新項目後重排。沒變的話重排也只是原地不動
+    if (m_children_inserted && m_window)
+        m_window->m_tree_children_to_resort.emplace_back(weak_from_this());
+}
+
 void Node::mark_tracks_unsorted()
 {
     apply_function([](auto& node) { node.m_sorted = false; });
@@ -169,6 +182,8 @@ void Node::mark_tracks_unsorted()
 
 void Node::purge_empty_children(HWND wnd)
 {
+    bool removed{};
+
     for (auto iter = m_children.begin(); iter != m_children.end();) {
         auto& child = *iter;
 
@@ -186,5 +201,10 @@ void Node::purge_empty_children(HWND wnd)
             TreeView_DeleteItem(wnd, child->m_ti);
 
         iter = m_children.erase(iter);
+        removed = true;
     }
+
+    // Nocturne（2026-12-13）：交錯排看的是名稱順序裡 OP／ED 佔的位置，少了一首，其他歌的位置可能跟重開後不同
+    if (removed)
+        reorder_children_after_change();
 }
