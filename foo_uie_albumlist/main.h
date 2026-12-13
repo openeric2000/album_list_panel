@@ -214,6 +214,8 @@ private:
     void autosend();
     // 再單擊已選取的資料夾：重新送一次（見 alp::refresh_autosend_playlist）
     void refresh_autosend();
+    // 樹上每個節點是不是「那個資料夾全部的歌」：依資料夾檢視、搜尋框沒字。大資料夾專用清單只在這時候用（見 playlist_utils.h）
+    bool shows_whole_folders() const;
 
     // ---- Nocturne（2026-12-09）：回到正在播放的資料夾 ----
     // 依路徑找節點：path 是從最上層（不含根節點）一路下來的名稱，用「\」接起來。整條都找到時 exact＝true；

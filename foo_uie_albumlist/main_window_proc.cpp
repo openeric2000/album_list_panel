@@ -165,11 +165,11 @@ LRESULT AlbumListWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case IDOK:
             if (GetKeyState(VK_SHIFT) & KF_UP)
-                alp::send_nodes_to_playlist(get_cleaned_selection(), false, false);
+                alp::send_nodes_to_playlist(get_cleaned_selection(), false, false, m_view, shows_whole_folders());
             else if (GetKeyState(VK_CONTROL) & KF_UP)
-                alp::send_nodes_to_playlist(get_cleaned_selection(), true, true);
+                alp::send_nodes_to_playlist(get_cleaned_selection(), true, true, m_view, shows_whole_folders());
             else
-                alp::send_nodes_to_playlist(get_cleaned_selection(), true, false);
+                alp::send_nodes_to_playlist(get_cleaned_selection(), true, false, m_view, shows_whole_folders());
             return 0;
         }
         break;
@@ -374,16 +374,16 @@ LRESULT AlbumListWindow::on_wm_contextmenu(POINT pt)
         } else if (cmd < ID_VIEW_BASE) {
             switch (cmd) {
             case ID_NEW:
-                alp::send_nodes_to_playlist(nodes, true, true);
+                alp::send_nodes_to_playlist(nodes, true, true, m_view, shows_whole_folders());
                 break;
             case ID_SEND:
-                alp::send_nodes_to_playlist(nodes, true, false);
+                alp::send_nodes_to_playlist(nodes, true, false, m_view, shows_whole_folders());
                 break;
             case ID_ADD:
-                alp::send_nodes_to_playlist(nodes, false, false);
+                alp::send_nodes_to_playlist(nodes, false, false, m_view, shows_whole_folders());
                 break;
             case ID_AUTOSEND:
-                alp::send_nodes_to_autosend_playlist(nodes, m_view, true);
+                alp::send_nodes_to_autosend_playlist(nodes, m_view, shows_whole_folders(), true);
                 break;
             case ID_AUTOPLAYLIST:
                 create_autoplaylist(nodes);

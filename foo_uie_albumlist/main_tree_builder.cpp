@@ -669,8 +669,9 @@ void AlbumListWindow::setup_tree_items()
 
 namespace {
 
-// 排序時間大致跟首數成正比（5 萬首約 80 ms），這個數以下當場排不到 10 ms，不用先排
-constexpr size_t presort_min_tracks = 5000;
+// 排序時間大致跟首數成正比（5 萬首約 80 ms），這個數以下當場排不到 10 ms，不用先排。
+// 大資料夾專用清單用同一個門檻（見 playlist_utils.h）
+constexpr size_t presort_min_tracks = alp::large_folder_min_tracks;
 // 樹有變動後等這麼久才排：避開開機淡入和連續匯入，期間又有變動就重新倒數
 constexpr UINT presort_delay_ms = 3000;
 

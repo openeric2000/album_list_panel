@@ -727,7 +727,8 @@ void AlbumListWindow::s_sync_filter_position_setting()
                     const auto selection = instance->get_cleaned_selection();
                     if (selection.empty())
                         continue;
-                    alp::send_nodes_to_autosend_playlist(selection, instance->m_view, false, false);
+                    alp::send_nodes_to_autosend_playlist(
+                        selection, instance->m_view, instance->shows_whole_folders(), false, false);
                     break;
                 }
             });
@@ -1237,16 +1238,16 @@ bool AlbumListWindow::do_click_action(ClickAction click_action)
 
     switch (click_action) {
     case ClickAction::send_to_playlist:
-        alp::send_nodes_to_playlist(cleaned_selection, true, false);
+        alp::send_nodes_to_playlist(cleaned_selection, true, false, m_view, shows_whole_folders());
         break;
     case ClickAction::add_to_playlist:
-        alp::send_nodes_to_playlist(cleaned_selection, false, false);
+        alp::send_nodes_to_playlist(cleaned_selection, false, false, m_view, shows_whole_folders());
         break;
     case ClickAction::send_to_new_playlist:
-        alp::send_nodes_to_playlist(cleaned_selection, true, true);
+        alp::send_nodes_to_playlist(cleaned_selection, true, true, m_view, shows_whole_folders());
         break;
     case ClickAction::send_to_autosend_playlist:
-        alp::send_nodes_to_autosend_playlist(cleaned_selection, m_view, true);
+        alp::send_nodes_to_autosend_playlist(cleaned_selection, m_view, shows_whole_folders(), true);
         break;
     default:
         return false;
@@ -1417,13 +1418,18 @@ void AlbumListWindow::autosend()
     if (m_wnd_tv)
         UpdateWindow(m_wnd_tv);
 
-    alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, false);
+    alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, shows_whole_folders(), false);
 }
 
 void AlbumListWindow::refresh_autosend()
 {
     if (cfg_autosend)
-        alp::refresh_autosend_playlist(get_cleaned_selection(), m_view);
+        alp::refresh_autosend_playlist(get_cleaned_selection(), m_view, shows_whole_folders());
+}
+
+bool AlbumListWindow::shows_whole_folders() const
+{
+    return is_bydir() && !filter_has_text();
 }
 
 node_ptr AlbumListWindow::find_node_by_path(std::string_view path, bool& exact) const
@@ -1600,8 +1606,9 @@ bool AlbumListWindow::go_to_playing_folder()
             return true;
 
         // 從「目前選取資料夾」播的：清單內容就是當初點的那個節點的（中間重送過的話，核心早就不認得正在播的是第幾項），
-        // 所以選取被「全部收合」之類的移走時選回去，不用重送。從別份清單播的不動選取
-        const auto from_autosend = !origin.empty() && playing_playlist == alp::find_autosend_playlist(m_view);
+        // 所以選取被「全部收合」之類的移走時選回去，不用重送。從別份清單播的不動選取。
+        // 大資料夾的專用清單也算（2026-12-14）：它的節點記在清單的標記裡，逛去別的資料夾也不會被換掉
+        const auto from_autosend = !origin.empty() && alp::is_folder_playlist(playing_playlist, m_view);
 
         auto origin_node = from_autosend ? find_exact(origin) : node_ptr{};
         auto folder_node = find_exact(track_folder);
@@ -1653,19 +1660,22 @@ bool AlbumListWindow::go_to_playing_folder()
         return false;
 
     if (cfg_autosend) {
-        const auto existing = alp::find_autosend_playlist(m_view);
+        // 這個節點該顯示在哪一份：主清單，大資料夾是它自己的專用清單（2026-12-14）
+        const auto whole_folders = shows_whole_folders();
+        const auto existing = alp::find_playlist_for_nodes(get_cleaned_selection(), m_view, whole_folders);
 
         // 本來就只選著它：清單內容已經是它的，不重送（重送會清空重建、捲回最上面），只切回那份清單
         if (already_selected && existing != pfc_infinite) {
             if (api->get_active_playlist() != existing)
                 api->set_active_playlist(existing);
         } else {
-            alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, false);
+            alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, whole_folders, false);
         }
 
         // 正在播的那首設成焦點、選取（跟 F4 一樣只選它）並捲到看得到。Columns UI 的孤立播放處理把「焦點在正在播那首」
         // 當成沒動過焦點，歌播完照樣接它原本的下一首。正在播的是被濾掉的伴奏版時清單裡找不到，就不放
-        if (const auto playlist = alp::find_autosend_playlist(m_view); playlist != pfc_infinite) {
+        if (const auto playlist = alp::find_playlist_for_nodes(get_cleaned_selection(), m_view, whole_folders);
+            playlist != pfc_infinite) {
             metadb_handle_list items;
             api->playlist_get_all_items(playlist, items);
             if (const auto index = items.find_item(track); index != pfc_infinite) {
