@@ -1409,8 +1409,15 @@ void AlbumListWindow::select_range(const node_ptr& from, const node_ptr& to, boo
 
 void AlbumListWindow::autosend()
 {
-    if (cfg_autosend)
-        alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, false);
+    if (!cfg_autosend)
+        return;
+
+    // Nocturne（2026-12-13）：選取一變就在 TVN_SELCHANGED 裡同步送歌，送完之前樹沒機會重畫，
+    // 點大資料夾時反白要等送歌做完才出現（219 實測 01. 日文歌約 200 ms，跟清單同時）。先把樹畫完再送
+    if (m_wnd_tv)
+        UpdateWindow(m_wnd_tv);
+
+    alp::send_nodes_to_autosend_playlist(get_cleaned_selection(), m_view, false);
 }
 
 void AlbumListWindow::refresh_autosend()
