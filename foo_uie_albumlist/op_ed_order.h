@@ -15,4 +15,8 @@ std::optional<OpEdKey> parse_op_ed_file_name(std::string_view file_name);
 // 「編號小的在前、同號 OP 在前」，只填回它們原本佔的位置，其他歌不動
 void interleave_numbered_op_ed(metadb_handle_list& tracks);
 
+// 資料夾樹裡同一個資料夾底下的單首（沒有子節點、名稱就是檔名）也照同樣的規則排，
+// 跟送進清單的順序一致；子資料夾的位置不動。有換過順序時回傳 true
+bool interleave_numbered_op_ed(std::vector<node_ptr>& children);
+
 } // namespace alp

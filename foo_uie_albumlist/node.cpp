@@ -13,6 +13,10 @@ void Node::sort_children()
         false, true);
 
     mmh::destructive_reorder(m_children, permutation);
+
+    // 照資料夾結構瀏覽時，單首的 OP、ED 跟送進清單一樣照第幾首交錯排
+    m_op_ed_reordered = m_bydir && alp::interleave_numbered_op_ed(m_children);
+
     concurrency::parallel_for(size_t{0}, count, [this](size_t n) { m_children[n]->sort_children(); });
 }
 
@@ -117,6 +121,27 @@ node_ptr Node::find_or_add_child(std::string name, bool b_find, bool& b_new)
 {
     if (!b_find)
         return add_child_v2(std::move(name));
+
+    if (m_op_ed_reordered) {
+        // 單首交錯排過，子節點不完全照名稱排，逐一比對名稱
+        const auto value_utf16 = pfc::stringcvt::string_wide_from_utf8(name.data(), name.size());
+        const auto existing = std::ranges::find_if(
+            m_children, [&](auto& node) { return StrCmpLogicalW(node->get_name_utf16(), value_utf16.get_ptr()) == 0; });
+
+        if (existing != m_children.end()) {
+            b_new = false;
+            return *existing;
+        }
+
+        // 要插入新節點：先恢復名稱順序，照原本的方式插進去，再重新交錯排
+        std::ranges::stable_sort(m_children,
+            [](auto& left, auto& right) { return StrCmpLogicalW(left->get_name_utf16(), right->get_name_utf16()) < 0; });
+        auto [start, end] = find_child(name);
+        auto added = *m_children.insert(start, std::make_shared<Node>(name, m_window, m_level + 1, this->shared_from_this()));
+        m_op_ed_reordered = m_bydir && alp::interleave_numbered_op_ed(m_children);
+        b_new = true;
+        return added;
+    }
 
     auto [start, end] = find_child(name);
 

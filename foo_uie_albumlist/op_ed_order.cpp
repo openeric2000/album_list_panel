@@ -118,4 +118,37 @@ void interleave_numbered_op_ed(metadb_handle_list& tracks)
         tracks.reorder(order.data());
 }
 
+bool interleave_numbered_op_ed(std::vector<node_ptr>& children)
+{
+    std::vector<size_t> slots;
+    std::vector<std::pair<OpEdKey, node_ptr>> numbered;
+
+    for (size_t index = 0; index < children.size(); ++index) {
+        const auto& child = children[index];
+        if (child->get_num_children() != 0)
+            continue;
+        if (const auto key = parse_op_ed_file_name(child->get_name())) {
+            slots.emplace_back(index);
+            numbered.emplace_back(*key, child);
+        }
+    }
+
+    if (numbered.size() < 2)
+        return false;
+
+    std::ranges::stable_sort(numbered, [](const auto& left, const auto& right) {
+        if (left.first.number != right.first.number)
+            return left.first.number < right.first.number;
+        return left.first.is_op && !right.first.is_op;
+    });
+
+    bool changed = false;
+    for (size_t n = 0; n < slots.size(); ++n) {
+        if (children[slots[n]] != numbered[n].second)
+            changed = true;
+        children[slots[n]] = numbered[n].second;
+    }
+    return changed;
+}
+
 } // namespace alp

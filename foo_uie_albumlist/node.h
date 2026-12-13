@@ -103,6 +103,8 @@ private:
     metadb_handle_list m_tracks;
     bool m_sorted{};
     bool m_bydir{};
+    // 單首的 OP、ED 被交錯排過，m_children 不再完全照名稱排，不能用二分搜尋找子節點
+    bool m_op_ed_reordered{};
     bool m_expanded{};
     class AlbumListWindow* m_window{};
 };
