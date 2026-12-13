@@ -663,6 +663,109 @@ void AlbumListWindow::setup_tree_items()
     m_populated = true;
 
     m_node_state.reset();
+
+    schedule_presort();
+}
+
+namespace {
+
+// 排序時間大致跟首數成正比（5 萬首約 80 ms），這個數以下當場排不到 10 ms，不用先排
+constexpr size_t presort_min_tracks = 5000;
+// 樹有變動後等這麼久才排：避開開機淡入和連續匯入，期間又有變動就重新倒數
+constexpr UINT presort_delay_ms = 3000;
+
+} // namespace
+
+void AlbumListWindow::schedule_presort()
+{
+    if (m_presort_running) {
+        m_presort_again = true;
+        return;
+    }
+
+    if (get_wnd())
+        SetTimer(get_wnd(), PRESORT_TIMER_ID, presort_delay_ms, nullptr);
+}
+
+void AlbumListWindow::start_presort()
+{
+    if (!m_root || !m_populated || !m_wnd_tv)
+        return;
+
+    // 只處理依資料夾檢視、沒勾「用 fb2k 的排序」（共用排序只有這種排法）；搜尋框有字時樹是過濾過的，不排
+    if (!is_bydir() || cfg_add_items_use_core_sort)
+        return;
+
+    if (m_wnd_edit && GetWindowTextLength(m_wnd_edit) > 0)
+        return;
+
+    if (m_presort_running) {
+        m_presort_again = true;
+        return;
+    }
+
+    const auto jobs = std::make_shared<std::vector<PresortJob>>();
+
+    // 子節點的首數不會比上層多，上層不到門檻就不用往下找
+    std::function<void(const node_ptr&)> collect = [&](const node_ptr& node) {
+        if (node->get_num_tracks() < presort_min_tracks)
+            return;
+
+        // 根節點沒顯示時點不到，不用排
+        const bool shown = node->m_level > 0 || cfg_show_root_node;
+        if (shown && !node->is_tracks_sorted())
+            jobs->push_back(PresortJob{node, node->get_tracks(), node->get_tracks_version()});
+
+        for (const auto& child : node->get_children())
+            collect(child);
+    };
+    collect(m_root);
+
+    if (jobs->empty())
+        return;
+
+    m_presort_running = true;
+
+    // splitTask 會向 fb2k 登記這個工作：fb2k 關閉時會等它做完才結束
+    fb2k::splitTask([self = service_ptr_t<AlbumListWindow>{this}, jobs] {
+        pfc::hires_timer timer;
+        timer.start();
+
+        for (auto& job : *jobs) {
+            try {
+                Node::s_sort_tracks_by_path(job.tracks);
+                job.sorted = true;
+            } catch (std::exception const&) {
+                job.sorted = false;
+            }
+        }
+
+        const auto seconds = timer.query();
+        fb2k::inMainThread([self, jobs, seconds] { self->on_presort_done(*jobs, seconds); });
+    });
+}
+
+void AlbumListWindow::on_presort_done(std::vector<PresortJob>& jobs, double seconds)
+{
+    m_presort_running = false;
+
+    size_t applied{};
+    for (auto& job : jobs) {
+        if (!job.sorted)
+            continue;
+
+        // 節點已經不在（樹重建過）、使用者搶先點了、曲目變過：這份丟掉
+        if (const auto node = job.node.lock(); node && node->adopt_sorted_tracks(job.tracks, job.version))
+            ++applied;
+    }
+
+    console::print("Album list panel: pre-sorted ", jobs.size(), " large folders in background in ",
+        pfc::format_float(seconds, 0, 3), " s (applied ", applied, ")");
+
+    if (m_presort_again) {
+        m_presort_again = false;
+        schedule_presort();
+    }
 }
 
 void AlbumListWindow::announce_tree_ready()

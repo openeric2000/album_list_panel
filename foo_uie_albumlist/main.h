@@ -7,6 +7,7 @@
 #define IDC_TREE 1000
 #define IDC_FILTER 1001
 #define EDIT_TIMER_ID 2001
+#define PRESORT_TIMER_ID 2002
 
 namespace alp {
 
@@ -97,6 +98,19 @@ public:
     // 樹上已有的項目照節點順序重排。用 TVM_SORTCHILDRENCB，不刪項目，選取、展開、焦點不變，也不會觸發送歌
     void resort_tree_children();
     void announce_tree_ready();
+    // Nocturne（2026-12-13）：大資料夾在背景先排好。開機後、或加減檔案後第一次點大資料夾要先排序
+    // （219 實測 01. 日文歌 5 萬首多約 80 ms）。樹項目設好之後排一個計時，到了就把還沒排過的大節點
+    // 各複製一份曲目清單交給背景排，排完回主執行緒換上（節點期間沒變才換，見 Node::adopt_sorted_tracks）。
+    // 不能在樹交出去之前排：自編版 Columns UI 開機時等樹建好才淡入主視窗
+    struct PresortJob {
+        std::weak_ptr<Node> node;
+        metadb_handle_list tracks;
+        uint32_t version{};
+        bool sorted{};
+    };
+    void schedule_presort();
+    void start_presort();
+    void on_presort_done(std::vector<PresortJob>& jobs, double seconds);
 
     void update_all_labels() const;
     void mark_tracks_unsorted() const;
@@ -362,6 +376,9 @@ private:
     // 開機時跟自編版 Columns UI 說「資料夾樹待建／建好了」，它等兩邊（標頭網頁、資料夾樹）都好才淡入主視窗
     bool m_tree_pending_announced{false};
     bool m_tree_ready_announced{false};
+    // 背景預排：正在排、排的時候樹又變了（結束後再排一次計時）
+    bool m_presort_running{false};
+    bool m_presort_again{false};
     bool m_dragging{false};
     bool m_clicked{false};
     std::weak_ptr<Node> m_delayed_click_node;

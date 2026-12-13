@@ -45,6 +45,12 @@ void Node::sort_tracks()
     if (m_sorted)
         return;
 
+    if (m_bydir && !cfg_add_items_use_core_sort) {
+        s_sort_tracks_by_path(m_tracks);
+        m_sorted = true;
+        return;
+    }
+
     service_ptr_t<titleformat_object> script;
 
     if (cfg_add_items_use_core_sort) {
@@ -70,6 +76,29 @@ void Node::sort_tracks()
     m_sorted = true;
 }
 
+void Node::s_sort_tracks_by_path(metadb_handle_list& tracks)
+{
+    service_ptr_t<titleformat_object> script;
+    titleformat_compiler::get()->compile(script, "%path_sort%");
+
+    if (script.is_valid())
+        fbh::sort_metadb_handle_list_by_format(tracks, script, nullptr);
+
+    // 動畫 OP、ED 照第幾首交錯排（OP1、ED1、OP2、ED2）
+    alp::interleave_numbered_op_ed(tracks);
+}
+
+bool Node::adopt_sorted_tracks(metadb_handle_list& sorted, uint32_t version)
+{
+    // 已經排過（使用者搶先點了，主執行緒當場排好）、或交出去之後曲目變過：不換
+    if (m_sorted || version != m_tracks_version || sorted.get_count() != m_tracks.get_count())
+        return false;
+
+    m_tracks = std::move(sorted);
+    m_sorted = true;
+    return true;
+}
+
 Node::Node(std::string name, AlbumListWindow* window, uint16_t level, std::weak_ptr<Node> parent)
     : m_level(level)
     , m_parent(std::move(parent))
@@ -81,6 +110,7 @@ Node::Node(std::string name, AlbumListWindow* window, uint16_t level, std::weak_
 void Node::remove_tracks(pfc::bit_array& mask)
 {
     m_tracks.remove_mask(mask);
+    ++m_tracks_version;
 }
 
 void Node::set_data(const pfc::list_base_const_t<metadb_handle_ptr>& p_data, bool b_keep_existing)
@@ -89,6 +119,7 @@ void Node::set_data(const pfc::list_base_const_t<metadb_handle_ptr>& p_data, boo
         m_tracks.remove_all();
     m_tracks.add_items(p_data);
     m_sorted = false;
+    ++m_tracks_version;
 }
 
 alp::SavedNodeState Node::get_state(const std::unordered_set<node_ptr>& selection)
@@ -177,7 +208,10 @@ void Node::reorder_children_after_change()
 
 void Node::mark_tracks_unsorted()
 {
-    apply_function([](auto& node) { node.m_sorted = false; });
+    apply_function([](auto& node) {
+        node.m_sorted = false;
+        ++node.m_tracks_version;
+    });
 }
 
 void Node::purge_empty_children(HWND wnd)

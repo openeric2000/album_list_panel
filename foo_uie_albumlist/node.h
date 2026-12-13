@@ -46,7 +46,21 @@ public:
         return get_name_utf16();
     }
 
-    void add_entry(const metadb_handle_ptr& p_entry) { m_tracks.add_item(p_entry); }
+    void add_entry(const metadb_handle_ptr& p_entry)
+    {
+        m_tracks.add_item(p_entry);
+        ++m_tracks_version;
+    }
+
+    // Nocturne（2026-12-13）：大資料夾在背景先排好（見 AlbumListWindow::start_presort）。
+    // 背景排的是曲目清單的複本，排完回主執行緒呼叫 adopt_sorted_tracks 換上；
+    // 版本號在曲目有增減、或被標成要重排時加一，交出去之後節點變過就不換
+    bool is_tracks_sorted() const { return m_sorted; }
+    uint32_t get_tracks_version() const { return m_tracks_version; }
+    bool adopt_sorted_tracks(metadb_handle_list& sorted, uint32_t version);
+    // 依資料夾檢視、沒勾「用 fb2k 的排序」時的排法（%path_sort% 排序＋OP／ED 交錯排）。
+    // 不碰節點也不碰視窗，可以在背景執行緒呼叫；sort_tracks 也用它，兩邊排出來一樣
+    static void s_sort_tracks_by_path(metadb_handle_list& tracks);
 
     void remove_tracks(pfc::bit_array& mask);
 
@@ -106,6 +120,7 @@ private:
     std::vector<node_ptr> m_children;
     metadb_handle_list m_tracks;
     bool m_sorted{};
+    uint32_t m_tracks_version{};
     bool m_bydir{};
     // 單首的 OP、ED 被交錯排過，m_children 不再完全照名稱排，不能用二分搜尋找子節點
     bool m_op_ed_reordered{};

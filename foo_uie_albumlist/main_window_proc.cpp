@@ -134,6 +134,9 @@ LRESULT AlbumListWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
             refresh_tree(true);
             KillTimer(wnd, wp);
             m_timer = false;
+        } else if (wp == PRESORT_TIMER_ID) {
+            KillTimer(wnd, wp);
+            start_presort();
         }
         break;
     case WM_COMMAND:
