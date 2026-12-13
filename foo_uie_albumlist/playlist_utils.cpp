@@ -92,6 +92,29 @@ bool is_instrumental(const metadb_handle_ptr& track, const std::vector<std::wstr
     return false;
 }
 
+// Nocturne（2026-12-13）：每首是不是伴奏版。每首互不相干，分給多個核心算：219 點 01. 日文歌（5 萬多首）時
+// 原本在主執行緒逐首算，第一次約 93 ms、再點約 50 ms。fb2k v2 用 queryMultiParallel_ 一次批次取標籤
+// （跟建樹那段同一個做法），沒有 metadb_v2 時各自 get_info_ref。規則跟 is_instrumental 一樣。
+// 用 char 不用 bool：vector<bool> 是一個位元一首，多條執行緒同時寫會互相蓋掉
+std::vector<char> get_instrumental_flags(const metadb_handle_list& tracks, const std::vector<std::wstring>& keywords)
+{
+    const size_t count = tracks.get_count();
+    std::vector<char> flags(count, 0);
+
+    if (const auto metadb_v2_api = metadb_v2::tryGet(); metadb_v2_api.is_valid()) {
+        metadb_v2_api->queryMultiParallel_(tracks, [&](size_t index, const metadb_v2::rec_t& rec) {
+            const auto& track = tracks[index];
+            flags[index] = contains_any(pfc::string_filename(track->get_path()).c_str(), keywords)
+                || (rec.info.is_valid() && contains_any(rec.info->info().meta_get("title", 0), keywords));
+        });
+    } else {
+        concurrency::parallel_for(
+            size_t{0}, count, [&](size_t index) { flags[index] = is_instrumental(tracks[index], keywords); });
+    }
+
+    return flags;
+}
+
 } // namespace
 
 bool is_hide_instrumental_enabled()
@@ -289,9 +312,12 @@ std::optional<metadb_handle_list> get_autosend_tracks(const std::vector<node_ptr
     if (is_hide_instrumental_enabled()) {
         const auto keywords = read_instrumental_keywords();
         if (!keywords.empty()) {
+            // 旗標多核心算好，這裡只照原本的順序挑出來
+            const auto flags = get_instrumental_flags(tracks, keywords);
             metadb_handle_list kept;
+            kept.prealloc(tracks.get_count());
             for (size_t i{}; i < tracks.get_count(); ++i) {
-                if (!is_instrumental(tracks[i], keywords))
+                if (!flags[i])
                     kept.add_item(tracks[i]);
             }
             // 濾完一首都不剩（點的是伴奏版本身、或資料夾裡全是伴奏版）就照常顯示，不要送出空清單（2026-11-25）
