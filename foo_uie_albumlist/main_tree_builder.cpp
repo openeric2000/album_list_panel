@@ -488,6 +488,14 @@ void AlbumListWindow::on_items_removed(const pfc::list_base_const_t<metadb_handl
 
 void AlbumListWindow::on_items_modified(const pfc::list_base_const_t<metadb_handle_ptr>& p_const_data)
 {
+    // Nocturne（2026-12-13）：依資料夾檢視時，樹的形狀、節點名稱和送進清單的順序（%path_sort%）只看檔案路徑，
+    // 改標籤、記播放次數、Columns UI 的 dispatch_refresh 都不會改到。原本照樣先拔掉再加回，沿路每一層資料夾都被標成要重排，
+    // 還要再跑一次樹的插入（219 實測：播一首滿一分鐘記過播放次數後，下次點 01. 日文歌主執行緒多約 60 ms）。
+    // 搜尋框有字（標籤變了可能改變符不符合）、勾了「用 fb2k 的排序」（排序可能看標籤）時照舊
+    const bool has_filter_text = m_wnd_edit && GetWindowTextLength(m_wnd_edit) > 0;
+    if (is_bydir() && !cfg_add_items_use_core_sort && !has_filter_text)
+        return;
+
     metadb_handle_list_t<pfc::alloc_fast_aggressive> modified = p_const_data;
 
     update_tree(modified, modified, true);
