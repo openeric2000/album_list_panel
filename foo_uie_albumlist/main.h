@@ -111,6 +111,9 @@ public:
     void schedule_presort();
     void start_presort();
     void on_presort_done(std::vector<PresortJob>& jobs, double seconds);
+    // Nocturne（2026-12-14）：樹變動後，拿掉沒有對應資料夾的大資料夾專用清單（資料夾被刪、改名、搬走，或掉到門檻以下）。
+    // 跟背景預排同一個計時到了才做。內容不一致不在這裡管，點那個資料夾時會比對
+    void purge_stale_folder_playlists();
 
     void update_all_labels() const;
     void mark_tracks_unsorted() const;

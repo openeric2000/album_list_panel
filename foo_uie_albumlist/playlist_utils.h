@@ -49,6 +49,10 @@ bool is_autosend_playlist_active(const char* view);
 bool is_folder_playlist(size_t playlist, const char* view);
 // 這次選取的節點該顯示在哪一份資料夾清單；那一份還沒建立過回傳 pfc_infinite
 size_t find_playlist_for_nodes(const std::vector<node_ptr>& nodes, const char* view, bool whole_folders);
+// 拿掉沒人要的專用清單：keep 收到清單標記裡的節點路徑，回傳 false 的移除（正在看的、正在播的那份先留著，下次再看）。
+// 沒啟用專用清單時（換回舊版 Columns UI，專用清單會變成一堆多出來的分頁）全部移除。
+// 移除的清單會進 History（分頁列右鍵那個選單），順手把那幾筆清掉
+void purge_folder_playlists(const char* view, const std::function<bool(const std::string&)>& keep);
 // 自編版新增（2026-12-09）：正在播的這首開始播時，送歌的那份清單顯示的是哪個節點
 // （從最上層一路下來的名稱用「\」接起來，格式同 %albumlist_sent_path%）。
 // 歌不是從那份清單播的、沒在播、或 fb2k 重開後還沒換過歌時是空字串。只能在主執行緒呼叫

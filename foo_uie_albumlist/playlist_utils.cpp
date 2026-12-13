@@ -846,6 +846,58 @@ size_t find_playlist_for_nodes(const std::vector<node_ptr>& nodes, const char* v
     return playlist_manager::get()->find_playlist(get_autosend_playlist_name(view), pfc_infinite);
 }
 
+void purge_folder_playlists(const char* view, const std::function<bool(const std::string&)>& keep)
+{
+    const auto api = playlist_manager::get();
+    const auto count = api->get_playlist_count();
+    const auto active = api->get_active_playlist();
+    const auto playing = api->get_playing_playlist();
+    const auto enabled = folder_playlists_enabled();
+
+    pfc::bit_array_bittable mask(count);
+    size_t removed{};
+    std::string path;
+
+    for (size_t i{}; i < count; ++i) {
+        if (i == active || i == playing || !get_folder_playlist_path(i, path))
+            continue;
+
+        if (enabled && keep(path))
+            continue;
+
+        mask.set(i, true);
+        ++removed;
+    }
+
+    if (removed == 0)
+        return;
+
+    api->remove_playlists(mask);
+
+    // History 裡名稱是專用清單開頭的那幾筆（不清的話，每拿掉一份就多一筆 5 萬首的記錄，也會被使用者還原成一般清單）
+    auto prefix = get_autosend_playlist_name(view);
+    prefix += folder_playlist_separator;
+
+    const auto recycler = playlist_manager_v3::get();
+    const auto recycler_count = recycler->recycler_get_count();
+    pfc::bit_array_bittable purge_mask(recycler_count);
+    bool purge{};
+    pfc::string8 name;
+
+    for (size_t i{}; i < recycler_count; ++i) {
+        recycler->recycler_get_name(i, name);
+        if (strncmp(name.c_str(), prefix.c_str(), prefix.get_length()) == 0) {
+            purge_mask.set(i, true);
+            purge = true;
+        }
+    }
+
+    if (purge)
+        recycler->recycler_purge(purge_mask);
+
+    console::print("Album list panel: removed ", removed, " folder playlists that no longer match a large folder");
+}
+
 std::string get_playing_origin_path()
 {
     return playing_origin_path;

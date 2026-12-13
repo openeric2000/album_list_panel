@@ -137,6 +137,7 @@ LRESULT AlbumListWindow::on_message(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
         } else if (wp == PRESORT_TIMER_ID) {
             KillTimer(wnd, wp);
             start_presort();
+            purge_stale_folder_playlists();
         }
         break;
     case WM_COMMAND:

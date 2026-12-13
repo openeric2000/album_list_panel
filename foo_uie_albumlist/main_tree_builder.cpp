@@ -769,6 +769,23 @@ void AlbumListWindow::on_presort_done(std::vector<PresortJob>& jobs, double seco
     }
 }
 
+void AlbumListWindow::purge_stale_folder_playlists()
+{
+    if (!m_root || !m_populated || !m_wnd_tv)
+        return;
+
+    // 專用清單只在依資料夾檢視、沒勾「用 fb2k 的排序」時用；切到別種檢視時先留著（可能只是暫時切過去）。
+    // 搜尋框有字時樹是過濾過的，節點找不到不代表資料夾不在，不清
+    if (!is_bydir() || cfg_add_items_use_core_sort || filter_has_text())
+        return;
+
+    alp::purge_folder_playlists(m_view, [this](const std::string& path) {
+        bool exact{};
+        const auto node = find_node_by_path(path, exact);
+        return exact && node && node->get_num_tracks() >= alp::large_folder_min_tracks;
+    });
+}
+
 void AlbumListWindow::announce_tree_ready()
 {
     // 只在開機時宣告過「待建」才回報，而且只回報一次（自編版 Columns UI 開機時等它才淡入主視窗）
