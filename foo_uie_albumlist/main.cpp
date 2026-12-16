@@ -8,6 +8,8 @@
 #include "node_utils.h"
 #include "version.h"
 
+#include <dwmapi.h>
+
 // Nocturne：提示框接手繪製用的 SetWindowSubclass
 #pragma comment(lib, "comctl32.lib")
 
@@ -390,6 +392,12 @@ void AlbumListWindow::update_tooltip_theme() const
     InvalidateRect(tooltip_wnd, nullptr, TRUE);
 }
 
+namespace {
+// 提示框顯示後遮住多久才露出：要比畫面合成拿到新內容的時間長（約兩格），又不能久到看得出慢
+constexpr UINT_PTR tooltip_uncloak_timer_id = 0x4E54; // 避開 tooltip 控制項自己用的小編號計時器
+constexpr UINT tooltip_uncloak_ms = 20;
+} // namespace
+
 // Nocturne（2026-11-14 使用者要求）：名稱被切掉時滑過去跳出的完整名稱提示框
 // Windows 深色主題畫的是固定的深灰底＋白字＋亮外框，蓋在紅字的選取列上會變回白字。
 // 改成底色、字色跟它蓋住的那一列一樣（選取列＝選取色，樹沒焦點時＝失焦選取色），外框淡灰 1 px。
@@ -418,22 +426,38 @@ LRESULT CALLBACK AlbumListWindow::s_tooltip_subclass_proc(
             return 0;
         }
         break;
-    // 提示框從一列直接移到隔壁列時，畫面會先沿用舊內容、下一格才重畫，看起來閃一格隔壁列的字
-    // （2026-12-16 錄影 21-29-51 第 335、471、910 格）。移位時不沿用舊畫面，移完當場重畫。
+    // 換列時提示框是「先藏起來、在新位置重新顯示」，顯示那一刻畫面合成會先拿上次留下的舊內容，
+    // 看起來閃一格隔壁列的字（2026-12-16 錄影 21-41-21：位置寬度是新的、內容是舊的，約 27% 的換列會出現）。
+    // 程式裡當場重畫搶不到那一格（量過：每次 0.3～0.9 ms 都畫好了照樣閃），
+    // 所以顯示前先用 DWM 遮住，照常顯示、照常畫，過 tooltip_uncloak_ms 才露出。
     case WM_WINDOWPOSCHANGING:
         if (cui::colours::is_dark_mode_active()) {
-            const auto pos = reinterpret_cast<WINDOWPOS*>(lp);
-            if (!(pos->flags & SWP_NOMOVE))
-                pos->flags |= SWP_NOCOPYBITS;
+            const auto pos = reinterpret_cast<const WINDOWPOS*>(lp);
+            if (pos->flags & SWP_SHOWWINDOW) {
+                BOOL cloak = TRUE;
+                DwmSetWindowAttribute(wnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+                SetTimer(wnd, tooltip_uncloak_timer_id, tooltip_uncloak_ms, nullptr);
+            }
         }
         break;
     case WM_WINDOWPOSCHANGED: {
-        const auto result = DefSubclassProc(wnd, msg, wp, lp);
         const auto pos = reinterpret_cast<const WINDOWPOS*>(lp);
-        if (cui::colours::is_dark_mode_active() && !(pos->flags & SWP_NOMOVE) && IsWindowVisible(wnd))
-            RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-        return result;
+        if (pos->flags & SWP_HIDEWINDOW) {
+            // 還沒露出就又藏起來：解除遮蔽，下次顯示會重新遮
+            KillTimer(wnd, tooltip_uncloak_timer_id);
+            BOOL cloak = FALSE;
+            DwmSetWindowAttribute(wnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+        }
+        break;
     }
+    case WM_TIMER:
+        if (wp == tooltip_uncloak_timer_id) {
+            KillTimer(wnd, tooltip_uncloak_timer_id);
+            BOOL cloak = FALSE;
+            DwmSetWindowAttribute(wnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+            return 0;
+        }
+        break;
     case WM_NCDESTROY:
         RemoveWindowSubclass(wnd, s_tooltip_subclass_proc, id);
         break;
