@@ -1,5 +1,7 @@
 #include "stdafx.h"
 
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 
@@ -430,9 +432,8 @@ void build_tree_nodes(node_ptr& root, AlbumListWindow* window, metadb_handle_lis
 // 各大資料夾照這份的先後挑出自己的歌換上，不用每一層各自從頭排（一層包一層，同一首會被排好幾遍）。
 // 挑出來的跟各自排的一樣：%path_sort% 的比法不看別首；OP／ED 交錯只在同一個目錄連在一起的那段裡換位置，
 // 而資料夾節點一定包含整個目錄。
-// 只能在樹交給主執行緒之前呼叫（直接改節點的曲目）。挑哪些節點跟 start_presort 同一套規則。回傳換上了幾個
-size_t adopt_large_folders_from_sorted_library(
-    const node_ptr& root, const metadb_handle_list& sorted_library, bool show_root_node)
+// 挑哪些節點跟 start_presort 同一套規則
+std::vector<node_ptr> collect_large_folders(const node_ptr& root, bool show_root_node)
 {
     std::vector<node_ptr> nodes;
     // 子節點的首數不會比上層多，上層不到門檻就不用往下找；根節點沒顯示時點不到，不用排
@@ -448,9 +449,19 @@ size_t adopt_large_folders_from_sorted_library(
             collect(child);
     };
     collect(root);
+    return nodes;
+}
 
-    if (nodes.empty())
-        return 0;
+// 照排好的全曲庫的先後，挑出每份曲目清單自己的歌，放進 picked（跟 lists 一一對應）。
+// 首數對不上（例如同一首出現兩次）的那份 complete 是 0，不要換上，留給計時排序
+void pick_from_sorted_library(const metadb_handle_list& sorted_library,
+    const std::vector<const metadb_handle_list*>& lists, std::vector<metadb_handle_list>& picked,
+    std::vector<uint8_t>& complete)
+{
+    picked.assign(lists.size(), {});
+    complete.assign(lists.size(), 0);
+    if (lists.empty())
+        return;
 
     // 每首在排好的全曲庫裡排第幾
     const size_t count = sorted_library.get_count();
@@ -460,29 +471,44 @@ size_t adopt_large_folders_from_sorted_library(
         rank.emplace(sorted_library[index].get_ptr(), gsl::narrow_cast<uint32_t>(index));
 
     // 資料夾之間互不相干，分給多個核心同時挑：把自己的歌在全曲庫的名次標起來，再照名次順序收回來
-    std::vector<metadb_handle_list> picked(nodes.size());
-    std::vector<uint8_t> complete(nodes.size());
-    concurrency::parallel_for(size_t{0}, nodes.size(), [&](size_t node_index) {
-        const auto& tracks = nodes[node_index]->get_tracks();
-        const size_t node_count = tracks.get_count();
+    concurrency::parallel_for(size_t{0}, lists.size(), [&](size_t list_index) {
+        const auto& tracks = *lists[list_index];
+        const size_t list_count = tracks.get_count();
         std::vector<uint8_t> present(count);
 
-        for (size_t index{0}; index < node_count; ++index) {
+        for (size_t index{0}; index < list_count; ++index) {
             const auto iter = rank.find(tracks[index].get_ptr());
             if (iter == rank.end())
                 return;
             present[iter->second] = 1;
         }
 
-        auto& out = picked[node_index];
-        out.prealloc(node_count);
+        auto& out = picked[list_index];
+        out.prealloc(list_count);
         for (size_t position{0}; position < count; ++position)
             if (present[position])
                 out.add_item(sorted_library[position]);
 
-        // 首數對不上（例如同一首出現兩次）就不換，留給計時排序
-        complete[node_index] = out.get_count() == node_count;
+        complete[list_index] = out.get_count() == list_count;
     });
+}
+
+// 只能在樹交給主執行緒之前呼叫（直接改節點的曲目）。回傳換上了幾個
+size_t adopt_large_folders_from_sorted_library(
+    const node_ptr& root, const metadb_handle_list& sorted_library, bool show_root_node)
+{
+    const auto nodes = collect_large_folders(root, show_root_node);
+    if (nodes.empty())
+        return 0;
+
+    std::vector<const metadb_handle_list*> lists;
+    lists.reserve(nodes.size());
+    for (const auto& node : nodes)
+        lists.push_back(&node->get_tracks());
+
+    std::vector<metadb_handle_list> picked;
+    std::vector<uint8_t> complete;
+    pick_from_sorted_library(sorted_library, lists, picked, complete);
 
     size_t adopted{};
     for (size_t node_index{0}; node_index < nodes.size(); ++node_index) {
@@ -594,6 +620,15 @@ void AlbumListWindow::on_library_initialized()
         refresh_tree_in_background();
 }
 
+namespace {
+
+// 開機背景建樹：樹建好時全曲庫排序還沒做完，最多再等這麼久（2026-12-16）。等不到就先把樹交出去讓主視窗淡入，
+// 排完再換上（見 on_late_presort_done）。主環境平常排序比樹慢約 0.1 秒，關很久後第一次開慢 0.5 秒。
+// 用 0：不等。219 模擬排序慢 0.5 秒，晚到的那份在交樹後 0.53～0.57 秒換上，淡入（約 0.58 秒）結束前就換好
+constexpr std::chrono::milliseconds build_presort_wait_limit{0};
+
+} // namespace
+
 void AlbumListWindow::refresh_tree_in_background()
 {
     if (!m_wnd_tv)
@@ -644,26 +679,36 @@ void AlbumListWindow::refresh_tree_in_background()
         // 開機後太早點大資料夾，要在主執行緒當場排（主環境卡 55～76 ms）；樹交出去之後才排，淡入要等樹，又不能接在建樹後面。
         // 全曲庫排序只要曲目清單、不用樹，所以另開一條執行緒跟建樹同時排：建樹大半是單執行緒（219 量過，路徑排序
         // 和遞迴建節點約 0.55 秒），排序用的是閒著的核心。建完樹再照排好的全曲庫挑出各大資料夾的歌（約幾 ms）。
-        // 兩邊都只讀 tracks；排序動的是自己的複本
+        // 兩邊都只讀 tracks；排序動的是自己的複本。排序那條執行緒寫的變數，這邊要等 sort_done 成立或 join 之後才讀
         AlbumListWindow::BuildPresortStats presort;
         metadb_handle_list sorted_library;
         bool library_sorted{};
+        double sort_seconds{};
+        std::mutex sort_mutex;
+        std::condition_variable sort_cv;
+        bool sort_done{};
         std::thread sort_thread;
         if (presort_while_building) {
             presort.attempted = true;
-            sort_thread = std::thread([&tracks, &sorted_library, &library_sorted, &presort] {
-                try {
-                    pfc::hires_timer sort_timer;
-                    sort_timer.start();
-                    sorted_library.prealloc(tracks->get_count());
-                    sorted_library.add_items(*tracks);
-                    Node::s_sort_tracks_by_path(sorted_library);
-                    presort.sort_seconds = sort_timer.query();
-                    library_sorted = true;
-                } catch (...) {
-                    // 排序失敗不影響建樹，大資料夾留給計時排序
-                }
-            });
+            sort_thread = std::thread(
+                [&tracks, &sorted_library, &library_sorted, &sort_seconds, &sort_mutex, &sort_cv, &sort_done] {
+                    try {
+                        pfc::hires_timer sort_timer;
+                        sort_timer.start();
+                        sorted_library.prealloc(tracks->get_count());
+                        sorted_library.add_items(*tracks);
+                        Node::s_sort_tracks_by_path(sorted_library);
+                        sort_seconds = sort_timer.query();
+                        library_sorted = true;
+                    } catch (...) {
+                        // 排序失敗不影響建樹，大資料夾留給計時排序
+                    }
+                    {
+                        std::lock_guard lock(sort_mutex);
+                        sort_done = true;
+                    }
+                    sort_cv.notify_one();
+                });
         }
 
         node_ptr root;
@@ -675,11 +720,34 @@ void AlbumListWindow::refresh_tree_in_background()
             root.reset();
         }
 
+        // 樹建好時排序還沒做完：最多等 build_presort_wait_limit。樹建失敗就不用挑了，直接等它結束
+        bool sorted_in_time{true};
         if (sort_thread.joinable()) {
             pfc::hires_timer wait_timer;
             wait_timer.start();
-            sort_thread.join();
+            if (root && !error) {
+                std::unique_lock lock(sort_mutex);
+                sorted_in_time = sort_cv.wait_for(lock, build_presort_wait_limit, [&sort_done] { return sort_done; });
+            }
             presort.wait_seconds = wait_timer.query();
+        }
+
+        // 沒等到：交樹之前先記下要換的大資料夾（節點、曲目清單複本、版本號，同計時排序的 PresortJob）。
+        // 樹交出去之後主執行緒會改節點（補做建樹期間排隊的增減、使用者點了當場排），背景就不能再讀節點
+        std::shared_ptr<std::vector<AlbumListWindow::PresortJob>> late_jobs;
+        if (!sorted_in_time) {
+            presort.late = true;
+            late_jobs = std::make_shared<std::vector<AlbumListWindow::PresortJob>>();
+            try {
+                for (const auto& node : alp::collect_large_folders(root, show_root_node))
+                    late_jobs->push_back(AlbumListWindow::PresortJob{node, node->get_tracks(), node->get_tracks_version()});
+            } catch (...) {
+                late_jobs->clear();
+                presort.failed = true;
+            }
+        } else if (sort_thread.joinable()) {
+            sort_thread.join();
+            presort.sort_seconds = sort_seconds;
 
             if (!library_sorted) {
                 presort.failed = true;
@@ -699,6 +767,52 @@ void AlbumListWindow::refresh_tree_in_background()
 
         fb2k::inMainThread([self, root = std::move(root), error = std::move(error), generation, build_seconds, presort] {
             self->on_background_tree_built(root, error, generation, build_seconds, presort);
+        });
+
+        if (!late_jobs)
+            return;
+
+        // 樹已經交出去（淡入開始）。同一個背景工作接著等排序做完，照名次挑出各大資料夾的歌，再送回主執行緒換上。
+        // 還在同一個 splitTask 裡：fb2k 關閉時會等它做完，排序用到的區域變數也還在
+        pfc::hires_timer handed_over_timer;
+        handed_over_timer.start();
+        sort_thread.join();
+        presort.sort_seconds = sort_seconds;
+
+        if (!library_sorted) {
+            presort.failed = true;
+        } else if (!presort.failed) {
+            pfc::hires_timer pick_timer;
+            pick_timer.start();
+            try {
+                std::vector<const metadb_handle_list*> lists;
+                lists.reserve(late_jobs->size());
+                for (const auto& job : *late_jobs)
+                    lists.push_back(&job.tracks);
+
+                std::vector<metadb_handle_list> picked;
+                std::vector<uint8_t> complete;
+                alp::pick_from_sorted_library(sorted_library, lists, picked, complete);
+
+                for (size_t index{0}; index < late_jobs->size(); ++index) {
+                    auto& job = (*late_jobs)[index];
+                    if (!complete[index])
+                        continue;
+                    job.tracks = std::move(picked[index]);
+                    job.sorted = true;
+                    ++presort.folders;
+                }
+            } catch (...) {
+                for (auto& job : *late_jobs)
+                    job.sorted = false;
+                presort.folders = 0;
+                presort.failed = true;
+            }
+            presort.pick_seconds = pick_timer.query();
+        }
+
+        fb2k::inMainThread([self, late_jobs, generation, presort, handed_over_timer] {
+            self->on_late_presort_done(*late_jobs, generation, presort, handed_over_timer.query());
         });
     });
 }
@@ -731,6 +845,13 @@ void AlbumListWindow::on_background_tree_built(node_ptr root, std::optional<std:
     pfc::hires_timer timer;
     timer.start();
 
+    // 沒等到全曲庫排序就交樹：那份排完會送回來（on_late_presort_done）。在那之前計時排序先不排，
+    // 免得跟它重複排同一批資料夾；要在 setup_tree_items 排計時之前設好
+    if (presort.late) {
+        m_boot_presort_pending = true;
+        m_boot_presort_generation = generation;
+    }
+
     {
         SetWindowRedraw(m_wnd_tv, FALSE);
         auto redraw_on_reset = gsl::finally([wnd_tv = m_wnd_tv] { SetWindowRedraw(wnd_tv, TRUE); });
@@ -747,13 +868,18 @@ void AlbumListWindow::on_background_tree_built(node_ptr root, std::optional<std:
     console::print("Album list panel: initialised in ", pfc::format_float(build_seconds + timer.query(), 0, 3),
         " s (built in background in ", pfc::format_float(build_seconds, 0, 3), " s, added to tree in ",
         pfc::format_float(timer.query(), 0, 3), " s)");
-    if (presort.failed)
-        console::print("Album list panel: pre-sorting large folders while building the tree failed; left to the timer");
-    else if (presort.attempted)
-        console::print("Album list panel: pre-sorted ", presort.folders,
-            " large folders while building the tree (library sorted alongside in ",
-            pfc::format_float(presort.sort_seconds, 0, 3), " s, waited ", pfc::format_float(presort.wait_seconds, 0, 3),
-            " s after the tree, picked in ", pfc::format_float(presort.pick_seconds, 0, 3), " s)");
+    // 沒等到的那份排完才印（見 on_late_presort_done）
+    if (!presort.late) {
+        if (presort.failed)
+            console::print(
+                "Album list panel: pre-sorting large folders while building the tree failed; left to the timer");
+        else if (presort.attempted)
+            console::print("Album list panel: pre-sorted ", presort.folders,
+                " large folders while building the tree (library sorted alongside in ",
+                pfc::format_float(presort.sort_seconds, 0, 3), " s, waited ",
+                pfc::format_float(presort.wait_seconds, 0, 3), " s after the tree, picked in ",
+                pfc::format_float(presort.pick_seconds, 0, 3), " s)");
+    }
     announce_tree_ready();
 
     // 背景在算的期間媒體庫有增刪改（那時 update_tree 會直接跳過），補做那些曲目。
@@ -820,7 +946,8 @@ constexpr UINT presort_first_delay_ms = 800;
 
 void AlbumListWindow::schedule_presort()
 {
-    if (m_presort_running) {
+    // 開機排序還在跑（沒等到全曲庫排序就交樹）時一樣：記下來，那份換完再排
+    if (m_presort_running || m_boot_presort_pending) {
         m_presort_again = true;
         return;
     }
@@ -862,7 +989,7 @@ void AlbumListWindow::start_presort()
     if (m_wnd_edit && GetWindowTextLength(m_wnd_edit) > 0)
         return;
 
-    if (m_presort_running) {
+    if (m_presort_running || m_boot_presort_pending) {
         m_presort_again = true;
         return;
     }
@@ -929,6 +1056,44 @@ void AlbumListWindow::on_presort_done(std::vector<PresortJob>& jobs, double seco
         m_presort_again = false;
         schedule_presort();
     }
+}
+
+void AlbumListWindow::on_late_presort_done(
+    std::vector<PresortJob>& jobs, uint64_t generation, BuildPresortStats stats, double seconds_after_tree)
+{
+    // 交樹時那份結果已經作廢（期間重建過，見 on_background_tree_built），沒登記過，計時排序也沒被擋
+    if (!m_boot_presort_pending || generation != m_boot_presort_generation)
+        return;
+
+    m_boot_presort_pending = false;
+
+    // 期間整棵樹重建過（換檢視、搜尋框打字…）或視窗已經銷毀：整批丟掉。
+    // 節點已經不在、使用者搶先點了（主執行緒當場排好）、曲目變過（補做排隊的增減）：那一份丟掉
+    size_t applied{};
+    if (generation == m_tree_build_generation && m_wnd_tv) {
+        for (auto& job : jobs) {
+            if (!job.sorted)
+                continue;
+
+            if (const auto node = job.node.lock(); node && node->adopt_sorted_tracks(job.tracks, job.version))
+                ++applied;
+        }
+    }
+
+    if (stats.failed)
+        console::print("Album list panel: pre-sorting large folders after the tree was handed over failed (waited ",
+            pfc::format_float(stats.wait_seconds, 0, 3), " s for the library sort); left to the timer");
+    else
+        console::print("Album list panel: pre-sorted ", stats.folders, " of ", jobs.size(),
+            " large folders after the tree was handed over (library sorted alongside in ",
+            pfc::format_float(stats.sort_seconds, 0, 3), " s, waited ", pfc::format_float(stats.wait_seconds, 0, 3),
+            " s, applied ", applied, " / discarded ", stats.folders - applied, " ",
+            pfc::format_float(seconds_after_tree, 0, 3), " s after handing over the tree, picked in ",
+            pfc::format_float(stats.pick_seconds, 0, 3), " s)");
+
+    // 交樹時排的計時被擋下來了（見 schedule_presort），換完再排一次：沒換上的資料夾、期間的增減照計時排
+    m_presort_again = false;
+    schedule_presort();
 }
 
 void AlbumListWindow::purge_stale_folder_playlists()

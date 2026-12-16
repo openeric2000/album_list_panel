@@ -96,6 +96,8 @@ public:
     struct BuildPresortStats {
         bool attempted{};
         bool failed{};
+        // 2026-12-16：樹建好後等了上限還沒排完，樹先交出去，排完再換上（見 on_late_presort_done）
+        bool late{};
         size_t folders{};
         double sort_seconds{};
         double wait_seconds{};
@@ -124,6 +126,10 @@ public:
     void on_presort_timer();
     void start_presort();
     void on_presort_done(std::vector<PresortJob>& jobs, double seconds);
+    // 開機背景建樹沒等到全曲庫排序、先交了樹：排完挑好的各大資料夾回主執行緒換上，
+    // 跟計時排序一樣節點期間沒變才換；換完再排一次計時
+    void on_late_presort_done(
+        std::vector<PresortJob>& jobs, uint64_t generation, BuildPresortStats stats, double seconds_after_tree);
     // Nocturne（2026-12-14）：樹變動後，拿掉沒有對應資料夾的大資料夾專用清單（資料夾被刪、改名、搬走，或掉到門檻以下）。
     // 跟背景預排同一個計時到了才做（開機那次提早的不做，見 on_presort_timer）。內容不一致不在這裡管，點那個資料夾時會比對
     void purge_stale_folder_playlists();
@@ -400,6 +406,10 @@ private:
     // 背景預排的計時（2026-12-16）：視窗建好後第一次排計時還沒用掉（用短的等待）；現在掛著的是那個短的計時
     bool m_presort_first_pending{true};
     bool m_presort_timer_short{false};
+    // 開機排序還在跑（2026-12-16）：背景建樹沒等到全曲庫排序就交了樹，那份還沒換上。這段期間計時排序先不排
+    // （記 m_presort_again），換完再排。記下是哪一次建樹登記的，那一份回來才清
+    bool m_boot_presort_pending{false};
+    uint64_t m_boot_presort_generation{};
     bool m_dragging{false};
     bool m_clicked{false};
     std::weak_ptr<Node> m_delayed_click_node;
