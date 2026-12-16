@@ -430,11 +430,13 @@ void AlbumListWindow::paint_tooltip(HWND tooltip, HDC dc) const
     RECT client{};
     GetClientRect(tooltip, &client);
 
-    // 提示框對應的是滑鼠底下那一項
-    POINT cursor{};
-    GetCursorPos(&cursor);
+    // 提示框對應的是它自己蓋住的那一項：用框的左側、垂直中線去找。
+    // 不看滑鼠位置：樹決定框擺哪一列是在滑鼠移動那一刻，畫的時候滑鼠可能已跨到隔壁列，
+    // 照滑鼠找會畫成隔壁列的字，快速滑動時閃一格（2026-12-16 錄影第 246、280 格）。
+    RECT tip_rect{};
+    GetWindowRect(tooltip, &tip_rect);
     TVHITTESTINFO hit{};
-    hit.pt = cursor;
+    hit.pt = {tip_rect.left + 4, (tip_rect.top + tip_rect.bottom) / 2};
     ScreenToClient(m_wnd_tv, &hit.pt);
     const auto item = TreeView_HitTest(m_wnd_tv, &hit);
 
