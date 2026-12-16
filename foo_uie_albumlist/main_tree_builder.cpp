@@ -352,6 +352,10 @@ void build_tree_nodes(node_ptr& root, AlbumListWindow* window, metadb_handle_lis
             // 節點的曲目送進清單前會另外照 %path_sort% 排
             mmh::single_reordering_sort(entries, process_bydir_entry::s_compare, false, false, true);
 
+            // Nocturne（2026-12-16）：每首的路徑先切成一段一段，分給多個核心做。原本是遞迴建節點用到才切，在單執行緒上。
+            // 每首只切自己的路徑，切出來的指向 strings 裡的字串，互不相干。排完序才切：配記憶體的順序跟遞迴走的順序一樣
+            concurrency::parallel_for(size_t{0}, count, [&](size_t n) { entries[n].segments(); });
+
             if (!preserve_existing || !root)
                 root = std::make_shared<Node>(std::string{all_music_node_label}, window, 0);
 
