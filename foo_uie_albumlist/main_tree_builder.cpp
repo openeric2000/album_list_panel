@@ -347,7 +347,10 @@ void build_tree_nodes(node_ptr& root, AlbumListWindow* window, metadb_handle_lis
                 entries[n].m_track = tracks[n].get_ptr();
             });
 
-            mmh::single_reordering_sort(entries, process_bydir_entry::s_compare, false);
+            // Nocturne（2026-12-16）：照路徑排全部曲目改用多核心。這是建樹裡最久的一段（219 量過單執行緒 300～342 ms）；
+            // 比的是 metadb::path_compare_ex，只比兩個字串、不碰共用的東西。同路徑（cue 的分軌）誰先誰後本來就不影響樹，
+            // 節點的曲目送進清單前會另外照 %path_sort% 排
+            mmh::single_reordering_sort(entries, process_bydir_entry::s_compare, false, false, true);
 
             if (!preserve_existing || !root)
                 root = std::make_shared<Node>(std::string{all_music_node_label}, window, 0);
