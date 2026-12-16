@@ -76,13 +76,66 @@ void Node::sort_tracks()
     m_sorted = true;
 }
 
+namespace {
+
+// 一首歌的排序鍵：完整路徑轉成 UTF-16，路徑分隔符換成 \0，每一段各自是一個以 \0 結尾的字串
+struct PathSortKey {
+    std::wstring text;
+    std::vector<uint32_t> starts; // 每一段在 text 裡從哪裡開始
+    uint32_t subsong{};
+};
+
+// Nocturne（2026-12-16）：逐段比，跟樹（Node::sort_children 每一層比名稱）一樣。
+// 原本拿 %path_sort% 整串一起比，「WHITE ALBUM」和「WHITE ALBUM 2」比到第 12 個字元時是分隔符對空白，
+// 空白排在前面，清單變成二代在前、樹上卻是一代在前
+int compare_path_sort_keys(const PathSortKey& left, const PathSortKey& right)
+{
+    const auto count = std::min(left.starts.size(), right.starts.size());
+
+    for (size_t index{}; index < count; ++index) {
+        const wchar_t* left_segment = left.text.data() + left.starts[index];
+        const wchar_t* right_segment = right.text.data() + right.starts[index];
+
+        // 同一個資料夾的歌前面幾段都一樣，先用快的比法跳過
+        if (wcscmp(left_segment, right_segment) == 0)
+            continue;
+
+        if (const int result = StrCmpLogicalW(left_segment, right_segment))
+            return result;
+    }
+
+    if (left.starts.size() != right.starts.size())
+        return left.starts.size() < right.starts.size() ? -1 : 1;
+
+    // 同一個檔（cue 的分軌）照第幾軌
+    return pfc::compare_t(left.subsong, right.subsong);
+}
+
+} // namespace
+
 void Node::s_sort_tracks_by_path(metadb_handle_list& tracks)
 {
-    service_ptr_t<titleformat_object> script;
-    titleformat_compiler::get()->compile(script, "%path_sort%");
+    const auto count = tracks.get_count();
+    std::vector<PathSortKey> keys(count);
 
-    if (script.is_valid())
-        fbh::sort_metadb_handle_list_by_format(tracks, script, nullptr);
+    concurrency::parallel_for(size_t{0}, count, [&tracks, &keys](size_t n) {
+        auto& key = keys[n];
+        key.text = pfc::stringcvt::string_wide_from_utf8(tracks[n]->get_path()).get_ptr();
+        key.subsong = tracks[n]->get_subsong_index();
+        key.starts.push_back(0);
+
+        for (size_t position{}; position < key.text.size(); ++position) {
+            const auto c = key.text[position];
+            if (c == L'\\' || c == L'/' || c == L'|') {
+                key.text[position] = L'\0';
+                key.starts.push_back(gsl::narrow_cast<uint32_t>(position + 1));
+            }
+        }
+    });
+
+    mmh::Permutation permutation(count);
+    mmh::sort_get_permutation(keys, permutation, compare_path_sort_keys, true, false, true);
+    tracks.reorder(permutation.data());
 
     // 動畫 OP、ED 照第幾首交錯排（OP1、ED1、OP2、ED2）
     alp::interleave_numbered_op_ed(tracks);
