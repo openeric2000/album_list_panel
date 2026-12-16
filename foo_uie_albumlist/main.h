@@ -92,7 +92,17 @@ public:
     void remove_nodes(metadb_handle_list_t<pfc::alloc_fast_aggressive>& p_tracks);
     // Nocturne（2026-11-22）：開機第一次建樹改在背景算，主執行緒只放進樹狀清單（見 main_tree_builder.cpp）
     void refresh_tree_in_background();
-    void on_background_tree_built(node_ptr root, std::optional<std::string> error, uint64_t generation, double build_seconds);
+    // Nocturne（2026-12-16）：背景建樹時順便排好的大資料夾（見 refresh_tree_in_background），回主執行緒印在 Console
+    struct BuildPresortStats {
+        bool attempted{};
+        bool failed{};
+        size_t folders{};
+        double sort_seconds{};
+        double wait_seconds{};
+        double pick_seconds{};
+    };
+    void on_background_tree_built(node_ptr root, std::optional<std::string> error, uint64_t generation,
+        double build_seconds, BuildPresortStats presort);
     void setup_tree_items();
     // Nocturne（2026-12-13）：增量更新時子節點順序變了的那幾層（見 Node::reorder_children_after_change），
     // 樹上已有的項目照節點順序重排。用 TVM_SORTCHILDRENCB，不刪項目，選取、展開、焦點不變，也不會觸發送歌
@@ -101,7 +111,8 @@ public:
     // Nocturne（2026-12-13）：大資料夾在背景先排好。開機後、或加減檔案後第一次點大資料夾要先排序
     // （219 實測 01. 日文歌 5 萬首多約 80 ms）。樹項目設好之後排一個計時，到了就把還沒排過的大節點
     // 各複製一份曲目清單交給背景排，排完回主執行緒換上（節點期間沒變才換，見 Node::adopt_sorted_tracks）。
-    // 不能在樹交出去之前排：自編版 Columns UI 開機時等樹建好才淡入主視窗
+    // 開機那一次（2026-12-16 起）在背景建樹時就跟建樹同時排好了，計時到了通常沒有要排的；
+    // 計時排序管的是之後的增減，和背景建樹期間排隊的增減影響到的資料夾
     struct PresortJob {
         std::weak_ptr<Node> node;
         metadb_handle_list tracks;
