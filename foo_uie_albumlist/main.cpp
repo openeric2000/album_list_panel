@@ -418,6 +418,22 @@ LRESULT CALLBACK AlbumListWindow::s_tooltip_subclass_proc(
             return 0;
         }
         break;
+    // 提示框從一列直接移到隔壁列時，畫面會先沿用舊內容、下一格才重畫，看起來閃一格隔壁列的字
+    // （2026-12-16 錄影 21-29-51 第 335、471、910 格）。移位時不沿用舊畫面，移完當場重畫。
+    case WM_WINDOWPOSCHANGING:
+        if (cui::colours::is_dark_mode_active()) {
+            const auto pos = reinterpret_cast<WINDOWPOS*>(lp);
+            if (!(pos->flags & SWP_NOMOVE))
+                pos->flags |= SWP_NOCOPYBITS;
+        }
+        break;
+    case WM_WINDOWPOSCHANGED: {
+        const auto result = DefSubclassProc(wnd, msg, wp, lp);
+        const auto pos = reinterpret_cast<const WINDOWPOS*>(lp);
+        if (cui::colours::is_dark_mode_active() && !(pos->flags & SWP_NOMOVE) && IsWindowVisible(wnd))
+            RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        return result;
+    }
     case WM_NCDESTROY:
         RemoveWindowSubclass(wnd, s_tooltip_subclass_proc, id);
         break;
