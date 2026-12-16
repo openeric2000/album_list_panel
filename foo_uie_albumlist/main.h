@@ -109,10 +109,12 @@ public:
         bool sorted{};
     };
     void schedule_presort();
+    // PRESORT_TIMER_ID 到了：開機那次短的只排序，一般的排序＋清專用清單
+    void on_presort_timer();
     void start_presort();
     void on_presort_done(std::vector<PresortJob>& jobs, double seconds);
     // Nocturne（2026-12-14）：樹變動後，拿掉沒有對應資料夾的大資料夾專用清單（資料夾被刪、改名、搬走，或掉到門檻以下）。
-    // 跟背景預排同一個計時到了才做。內容不一致不在這裡管，點那個資料夾時會比對
+    // 跟背景預排同一個計時到了才做（開機那次提早的不做，見 on_presort_timer）。內容不一致不在這裡管，點那個資料夾時會比對
     void purge_stale_folder_playlists();
 
     void update_all_labels() const;
@@ -384,6 +386,9 @@ private:
     // 背景預排：正在排、排的時候樹又變了（結束後再排一次計時）
     bool m_presort_running{false};
     bool m_presort_again{false};
+    // 背景預排的計時（2026-12-16）：視窗建好後第一次排計時還沒用掉（用短的等待）；現在掛著的是那個短的計時
+    bool m_presort_first_pending{true};
+    bool m_presort_timer_short{false};
     bool m_dragging{false};
     bool m_clicked{false};
     std::weak_ptr<Node> m_delayed_click_node;

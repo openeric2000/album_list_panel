@@ -672,8 +672,11 @@ namespace {
 // 排序時間大致跟首數成正比（5 萬首約 80 ms），這個數以下當場排不到 10 ms，不用先排。
 // 大資料夾專用清單用同一個門檻（見 playlist_utils.h）
 constexpr size_t presort_min_tracks = alp::large_folder_min_tracks;
-// 樹有變動後等這麼久才排：避開開機淡入和連續匯入，期間又有變動就重新倒數
+// 樹有變動後等這麼久才排：避開連續匯入，期間又有變動就重新倒數
 constexpr UINT presort_delay_ms = 3000;
+// 視窗建好後第一次只等這麼久（2026-12-16）：開機那次沒有連續匯入要避，只要等 Columns UI 淡入主視窗結束（約 0.6 秒）。
+// 開機後太早點大資料夾，還沒排好就要在主執行緒當場排（主環境卡 55～76 ms），所以盡量早點排
+constexpr UINT presort_first_delay_ms = 800;
 
 } // namespace
 
@@ -684,8 +687,29 @@ void AlbumListWindow::schedule_presort()
         return;
     }
 
-    if (get_wnd())
-        SetTimer(get_wnd(), PRESORT_TIMER_ID, presort_delay_ms, nullptr);
+    if (!get_wnd())
+        return;
+
+    // 第一次用短的等待；短的還沒到樹又變了（例如背景建樹期間排隊的增減），改回一般的等待重新倒數
+    const bool first = m_presort_first_pending;
+    m_presort_first_pending = false;
+    m_presort_timer_short = first;
+    SetTimer(get_wnd(), PRESORT_TIMER_ID, first ? presort_first_delay_ms : presort_delay_ms, nullptr);
+}
+
+void AlbumListWindow::on_presort_timer()
+{
+    if (m_presort_timer_short) {
+        // 開機那次提早的計時只排序。清專用清單會在主執行緒刪清單，不跟著提早到淡入剛結束的時候：
+        // 再排一次一般的計時（正在排的話排完才排），在那一次清
+        m_presort_timer_short = false;
+        start_presort();
+        schedule_presort();
+        return;
+    }
+
+    start_presort();
+    purge_stale_folder_playlists();
 }
 
 void AlbumListWindow::start_presort()
