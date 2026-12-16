@@ -430,7 +430,7 @@ void build_tree_nodes(node_ptr& root, AlbumListWindow* window, metadb_handle_lis
 
 // Nocturne（2026-12-16）：開機背景建樹時，全曲庫已經照大資料夾的排法（Node::s_sort_tracks_by_path）排好一份，
 // 各大資料夾照這份的先後挑出自己的歌換上，不用每一層各自從頭排（一層包一層，同一首會被排好幾遍）。
-// 挑出來的跟各自排的一樣：%path_sort% 的比法不看別首；OP／ED 交錯只在同一個目錄連在一起的那段裡換位置，
+// 挑出來的跟各自排的一樣：逐段比路徑的比法不看別首；OP／ED 交錯只在同一個目錄連在一起的那段裡換位置，
 // 而資料夾節點一定包含整個目錄。
 // 挑哪些節點跟 start_presort 同一套規則
 std::vector<node_ptr> collect_large_folders(const node_ptr& root, bool show_root_node)
